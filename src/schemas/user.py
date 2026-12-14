@@ -1,6 +1,6 @@
 """User-related Pydantic schemas."""
 
-from pydantic import BaseModel, EmailStr, Field
+from pydantic import BaseModel, ConfigDict, EmailStr, Field
 
 
 class UserCreate(BaseModel):
@@ -24,18 +24,24 @@ class UserResponse(BaseModel):
     id: int
     email: str
     full_name: str | None
+    avatar_url: str | None = None
+    auth_provider: str = "local"
     is_active: bool
     is_verified: bool
     created_at: str
+    last_login_at: str | None = None
 
-    class Config:
-        from_attributes = True
+    model_config = ConfigDict(from_attributes=True)
 
 
 class Token(BaseModel):
-    """Schema for authentication token response."""
+    """Schema for authentication token response.
+
+    ``access_token`` is retained for backwards compatibility with API clients
+    that still use Bearer authentication. The web frontend ignores it and uses
+    the HttpOnly session cookies instead.
+    """
 
     access_token: str
     token_type: str = "bearer"
-
-
+    user: UserResponse | None = None

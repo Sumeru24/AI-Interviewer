@@ -18,7 +18,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from src.core.config import settings
 from src.core.database import Base
-from src.models import User, Resume, Interview  # noqa: F401
+from src.models import User, AuthSession, Resume, Interview  # noqa: F401
 
 # this is the Alembic Config object, which provides
 # access to the values within the .ini file in use.

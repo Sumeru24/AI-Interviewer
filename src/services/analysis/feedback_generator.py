@@ -21,20 +21,20 @@ class SkillFeedback(BaseModel):
 class InterviewFeedback(BaseModel):
     """Schema for comprehensive interview feedback with skill breakdowns."""
 
-    overall_score: float = Field(
-        ..., ge=0.0, le=1.0, description="Overall interview performance score (0-1)"
+    overall_score: Optional[float] = Field(
+        default=None, ge=0.0, le=1.0, description="Overall interview performance score (0-1)"
     )
-    communication_score: float = Field(
-        ..., ge=0.0, le=1.0, description="Communication quality score (0-1)"
+    communication_score: Optional[float] = Field(
+        default=None, ge=0.0, le=1.0, description="Communication quality score (0-1)"
     )
-    technical_score: float = Field(
-        ..., ge=0.0, le=1.0, description="Technical knowledge score (0-1)"
+    technical_score: Optional[float] = Field(
+        default=None, ge=0.0, le=1.0, description="Technical knowledge score (0-1)"
     )
-    problem_solving_score: float = Field(
-        ..., ge=0.0, le=1.0, description="Problem-solving ability score (0-1)"
+    problem_solving_score: Optional[float] = Field(
+        default=None, ge=0.0, le=1.0, description="Problem-solving ability score (0-1)"
     )
-    code_quality_score: float = Field(
-        ..., ge=0.0, le=1.0, description="Code quality score (0-1, 0 if no code submitted)"
+    code_quality_score: Optional[float] = Field(
+        default=None, ge=0.0, le=1.0, description="Code quality score (0-1, null if no code submitted)"
     )
 
     # Skill-specific feedback
@@ -268,25 +268,26 @@ Be specific and reference actual examples from the conversation."""
             logger = logging.getLogger(__name__)
             logger.error(f"Failed to generate feedback: {e}", exc_info=True)
 
-            # Fallback with default values
+            # Fallback with honest unavailable scores. Never invent a neutral
+            # 0.5 score when the analysis failed.
             skill_breakdown_dict = {
-                "communication": {"score": 0.5, "strengths": [], "weaknesses": [], "recommendations": []},
-                "technical": {"score": 0.5, "strengths": [], "weaknesses": [], "recommendations": []},
-                "problem_solving": {"score": 0.5, "strengths": [], "weaknesses": [], "recommendations": []},
-                "code_quality": {"score": average_code_quality, "strengths": [], "weaknesses": [], "recommendations": []},
+                "communication": {"score": None, "strengths": [], "weaknesses": [], "recommendations": []},
+                "technical": {"score": None, "strengths": [], "weaknesses": [], "recommendations": []},
+                "problem_solving": {"score": None, "strengths": [], "weaknesses": [], "recommendations": []},
+                "code_quality": {"score": average_code_quality if code_submissions_count else None, "strengths": [], "weaknesses": [], "recommendations": []},
             }
 
             return InterviewFeedback(
-                overall_score=0.5,
-                communication_score=0.5,
-                technical_score=0.5,
-                problem_solving_score=0.5,
-                code_quality_score=average_code_quality,
+                overall_score=None,
+                communication_score=None,
+                technical_score=None,
+                problem_solving_score=None,
+                code_quality_score=None,
                 skill_breakdown=skill_breakdown_dict,
                 strengths=[],
-                weaknesses=["Unable to generate detailed feedback"],
-                summary="Interview completed. Feedback generation encountered an issue.",
-                detailed_feedback="Unable to generate detailed feedback due to an error.",
+                weaknesses=["Detailed feedback could not be generated for this interview"],
+                summary="Interview completed. Detailed feedback could not be generated.",
+                detailed_feedback="The feedback analysis did not complete successfully, so no scores are reported.",
                 recommendations=["Review the interview transcript manually"],
                 topics_covered=topics_list or [],
                 code_submissions_count=code_submissions_count,

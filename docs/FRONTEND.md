@@ -2,7 +2,7 @@
 
 ## Overview
 
-InterviewAI frontend is a modern Next.js 14 application built with TypeScript, React, and Tailwind CSS. It provides a responsive, accessible interface for conducting voice-based technical interviews.
+InterviewAI frontend is a modern Next.js 16 application built with TypeScript, React, and Tailwind CSS. It provides a responsive, accessible interface for conducting voice-based technical interviews.
 
 ## Architecture
 
@@ -28,13 +28,13 @@ graph TB
     F --> G
 ```
 
-The App Router provides server components and route-based code splitting. Zustand manages client-side auth state, while React Query handles server state with automatic caching and background refetching. The API client uses Axios interceptors to inject auth tokens and handle 401 redirects. LiveKit Client connects separately via WebSocket, with connection state managed by the `useLiveKitRoom` hook.
+The App Router provides server components and route-based code splitting. Zustand manages client-side auth state, while React Query handles server state with automatic caching and background refetching. Auth uses HttpOnly session cookies; the API client sends `credentials: 'include'`, retries once after a silent refresh, and emits a session-expired event when the session cannot be recovered. LiveKit Client connects separately via WebSocket, with connection state managed by the `useLiveKitRoom` hook.
 
 ## Tech Stack
 
 | Technology         | Version         | Purpose                       |
 | ------------------ | --------------- | ----------------------------- |
-| **Next.js**        | 14 (App Router) | React framework, routing, SSR |
+| **Next.js**        | 16 (App Router) | React framework, routing, SSR |
 | **React**          | 19.2            | UI library                    |
 | **TypeScript**     | 5+              | Type safety                   |
 | **Tailwind CSS**   | 4               | Styling                       |
@@ -43,7 +43,7 @@ The App Router provides server components and route-based code splitting. Zustan
 | **TanStack Query** | 5.90            | Data fetching, caching        |
 | **LiveKit Client** | 2.16            | Real-time voice communication |
 | **Monaco Editor**  | 4.7             | Code editor                   |
-| **Axios**          | 1.13            | HTTP client                   |
+| **Fetch API**      | Native          | Credentialed HTTP client      |
 
 ## Project Structure
 
@@ -51,6 +51,7 @@ The App Router provides server components and route-based code splitting. Zustan
 frontend/
 ├── app/                      # Next.js App Router
 │   ├── (auth)/              # Auth routes (login, register)
+│   ├── auth/callback/       # Google OAuth completion screen
 │   ├── dashboard/           # Protected dashboard routes
 │   │   ├── interviews/      # Interview management
 │   │   ├── resumes/         # Resume management
@@ -85,10 +86,12 @@ frontend/
 
 **API Client** (`lib/api/client.ts`):
 
-- Axios-based HTTP client
-- Automatic token injection
-- Error handling & 401 redirect
-- Request/response interceptors
+- Fetch-based HTTP client with `credentials: 'include'`
+- Silent refresh-and-retry once on `401`
+- Deduplicated concurrent refresh requests
+- `interviewai:session-expired` event when the session cannot be recovered
+- Legacy `localStorage` Bearer token support during migration
+- Error parsing for FastAPI validation responses
 
 **API Endpoints** (`lib/api/`):
 
@@ -170,14 +173,25 @@ const { room, state, isConnected, connect, disconnect } = useLiveKitRoom({
 **Auth Store** (`lib/store/auth-store.ts`):
 
 ```typescript
-interface AuthStore {
-  user: User | null;
-  token: string | null;
-  login: (email: string, password: string) => Promise<void>;
-  logout: () => void;
+interface AuthState {
+  user: AuthUser | null;
   isAuthenticated: boolean;
+  isLoading: boolean;
+  isInitialized: boolean;
+  error: string | null;
+  initialize: (force?: boolean) => Promise<void>;
+  refreshUser: () => Promise<AuthUser | null>;
+  login: (email: string, password: string) => Promise<void>;
+  register: (email: string, password: string, fullName?: string) => Promise<void>;
+  logout: () => Promise<void>;
+  clearSession: () => void;
 }
 ```
+
+The store never reads or writes access/refresh tokens. It restores the session
+with `GET /auth/me`, which relies on the HttpOnly cookies. Google sign-in uses a
+full-page redirect to the backend; `/auth/callback` then confirms the session and
+navigates to `next` (default `/dashboard`).
 
 ### React Query
 
@@ -244,6 +258,7 @@ Code is saved to the database first, then the user's voice message triggers the 
 | `/`                          | Landing page        | No            |
 | `/login`                     | User login          | No            |
 | `/register`                  | User registration   | No            |
+| `/auth/callback`             | Google sign-in completion | No      |
 | `/dashboard`                 | Main dashboard      | Yes           |
 | `/dashboard/interviews`      | Interview list      | Yes           |
 | `/dashboard/interviews/[id]` | Interview page      | Yes           |
@@ -314,16 +329,19 @@ Code is saved to the database first, then the user's voice message triggers the 
 cd frontend
 npm install
 cp .env.local.example .env.local
-# Edit .env.local with API URL
-npm run dev
+# Edit .env.local with the API and app URLs
+npm run dev -- -p 3001
 ```
 
 ### Environment Variables
 
 ```bash
-NEXT_PUBLIC_API_URL=http://localhost:8000
-NEXT_PUBLIC_LIVEKIT_URL=ws://localhost:7880
+NEXT_PUBLIC_API_URL=http://localhost:8003
+NEXT_PUBLIC_APP_URL=http://localhost:3001
 ```
+
+The API origin must exactly match the backend `CORS_ORIGINS` list. Never place a
+backend secret or Google client secret in a `NEXT_PUBLIC_*` variable.
 
 ### Scripts
 
@@ -384,7 +402,7 @@ const { room, isConnected } = useLiveKitRoom({
 
 **Automatic Handling:**
 
-- 401 → Redirect to login
+- 401 → Silent refresh, then session-expired event and return to login
 - Network errors → User-friendly messages
 - Validation errors → Display in forms
 
@@ -427,8 +445,8 @@ try {
 ### Environment Variables (Production)
 
 ```bash
-NEXT_PUBLIC_API_URL=
-NEXT_PUBLIC_LIVEKIT_URL=wss://your-project.livekit.cloud
+NEXT_PUBLIC_API_URL=https://api.your-domain.com
+NEXT_PUBLIC_APP_URL=https://app.your-domain.com
 ````
 
 ## Troubleshooting
@@ -437,6 +455,7 @@ NEXT_PUBLIC_LIVEKIT_URL=wss://your-project.livekit.cloud
 | --------------------------- | --------------------------------------------- |
 | **Build fails**             | Check TypeScript errors, verify dependencies  |
 | **API calls fail**          | Verify `NEXT_PUBLIC_API_URL` is set correctly |
+| **Google login returns 401** | Check cookie SameSite/Secure settings, exact CORS origin, and third-party cookie blocking |
 | **LiveKit won't connect**   | Check token generation, verify WebSocket URL  |
 | **Code editor not loading** | Ensure Monaco Editor is dynamically imported  |
 | **Styling issues**          | Verify Tailwind config, check class names     |

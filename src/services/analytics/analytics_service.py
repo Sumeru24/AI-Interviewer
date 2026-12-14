@@ -353,11 +353,12 @@ class InterviewAnalytics:
         interview = result.scalar_one_or_none()
 
         if not interview or not interview.feedback or not isinstance(interview.feedback, dict):
+            # A missing evaluation is not the same as a zero score.
             return {
-                "communication": {"score": 0.0, "strengths": [], "weaknesses": [], "recommendations": []},
-                "technical": {"score": 0.0, "strengths": [], "weaknesses": [], "recommendations": []},
-                "problem_solving": {"score": 0.0, "strengths": [], "weaknesses": [], "recommendations": []},
-                "code_quality": {"score": 0.0, "strengths": [], "weaknesses": [], "recommendations": []},
+                "communication": {"score": None, "strengths": [], "weaknesses": [], "recommendations": []},
+                "technical": {"score": None, "strengths": [], "weaknesses": [], "recommendations": []},
+                "problem_solving": {"score": None, "strengths": [], "weaknesses": [], "recommendations": []},
+                "code_quality": {"score": None, "strengths": [], "weaknesses": [], "recommendations": []},
             }
 
         feedback = interview.feedback
@@ -374,17 +375,20 @@ class InterviewAnalytics:
 
             if skill in skill_breakdown and isinstance(skill_breakdown[skill], dict):
                 # Use detailed breakdown if available
+                score = skill_breakdown[skill].get("score")
+                if score is None:
+                    score = feedback.get(score_key)
                 breakdown[skill] = {
-                    "score": skill_breakdown[skill].get("score", feedback.get(score_key, 0.0)),
+                    "score": round(score, 2) if isinstance(score, (int, float)) else None,
                     "strengths": skill_breakdown[skill].get("strengths", []),
                     "weaknesses": skill_breakdown[skill].get("weaknesses", []),
                     "recommendations": skill_breakdown[skill].get("recommendations", []),
                 }
             else:
                 # Fallback to score only (backward compatibility)
-                score = feedback.get(score_key, 0.0)
+                score = feedback.get(score_key)
                 breakdown[skill] = {
-                    "score": round(score, 2) if score else 0.0,
+                    "score": round(score, 2) if isinstance(score, (int, float)) else None,
                     "strengths": [],
                     "weaknesses": [],
                     "recommendations": [],

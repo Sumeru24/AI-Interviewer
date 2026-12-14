@@ -12,14 +12,32 @@ import { Label } from '@/components/ui/label';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Skeleton } from '@/components/ui/skeleton';
 import { MessageSquare, Plus, Play, CheckCircle2, Clock, XCircle, Loader2, Trash2 } from 'lucide-react';
-import { interviewsApi, Interview } from '@/lib/api/interviews';
+import {
+  INTERVIEW_DURATION_OPTIONS,
+  interviewsApi,
+  Interview,
+  InterviewDuration,
+  QuestionStyle,
+} from '@/lib/api/interviews';
 import { resumesApi } from '@/lib/api/resumes';
 import { toast } from 'sonner';
 import { format } from 'date-fns';
 
 export default function InterviewsPage() {
   const [isCreateOpen, setIsCreateOpen] = useState(false);
-  const [newInterview, setNewInterview] = useState({ title: '', resume_id: 'none', job_description: '' });
+  const [newInterview, setNewInterview] = useState<{
+    title: string;
+    resume_id: string;
+    job_description: string;
+    question_style: QuestionStyle;
+    duration_minutes: InterviewDuration;
+  }>({
+    title: '',
+    resume_id: 'none',
+    job_description: '',
+    question_style: 'mixed',
+    duration_minutes: 45,
+  });
   const queryClient = useQueryClient();
 
   // Fetch interviews
@@ -36,13 +54,24 @@ export default function InterviewsPage() {
 
   // Create interview mutation
   const createMutation = useMutation({
-    mutationFn: (data: { title: string; resume_id?: number; job_description?: string }) =>
-      interviewsApi.create(data),
+    mutationFn: (data: {
+      title: string;
+      resume_id?: number;
+      job_description?: string;
+      question_style: QuestionStyle;
+      duration_minutes: InterviewDuration;
+    }) => interviewsApi.create(data),
     onSuccess: () => {
       toast.success('Interview created successfully!');
       queryClient.invalidateQueries({ queryKey: ['interviews'] });
       setIsCreateOpen(false);
-      setNewInterview({ title: '', resume_id: 'none', job_description: '' });
+      setNewInterview({
+        title: '',
+        resume_id: 'none',
+        job_description: '',
+        question_style: 'mixed',
+        duration_minutes: 45,
+      });
     },
     onError: (error: any) => {
       toast.error(error.message || 'Failed to create interview');
@@ -78,6 +107,8 @@ export default function InterviewsPage() {
         ? parseInt(newInterview.resume_id) 
         : undefined,
       job_description: newInterview.job_description.trim() || undefined,
+      question_style: newInterview.question_style,
+      duration_minutes: newInterview.duration_minutes,
     });
   };
 
@@ -115,17 +146,20 @@ export default function InterviewsPage() {
   };
 
   return (
-    <div className="p-8">
-      <div className="mb-8 flex items-center justify-between">
-        <div>
-          <h1 className="text-3xl font-bold tracking-tight">Interviews</h1>
-          <p className="text-muted-foreground mt-2">
-            Practice interviews with AI-powered questions
-          </p>
-        </div>
+    <div className="mx-auto max-w-7xl space-y-8 px-6 py-8 md:px-10 md:py-10">
+      <div className="relative overflow-hidden rounded-[26px] border border-[#263b2b] bg-[#1f2c21] p-6 text-white md:p-9">
+        <div className="aesthetic-grid absolute inset-0 opacity-25" />
+        <div className="relative flex flex-col justify-between gap-6 md:flex-row md:items-end">
+          <div className="max-w-2xl">
+            <p className="mb-3 text-xs font-semibold uppercase tracking-[.2em] text-emerald-200">Your practice room</p>
+            <h1 className="text-3xl font-semibold tracking-[-.04em] md:text-5xl">Interviews</h1>
+            <p className="mt-3 text-sm leading-6 text-white/65 md:text-base">
+              Work through realistic questions, live code, and adaptive follow-ups.
+            </p>
+          </div>
         <Dialog open={isCreateOpen} onOpenChange={setIsCreateOpen}>
           <DialogTrigger asChild>
-            <Button>
+            <Button className="shrink-0 bg-white text-[#1f2c21] hover:bg-white/90">
               <Plus className="mr-2 h-4 w-4" />
               New Interview
             </Button>
@@ -171,6 +205,58 @@ export default function InterviewsPage() {
                 </Select>
               </div>
               <div className="space-y-2">
+                <Label htmlFor="duration_minutes">Interview Duration</Label>
+                <Select
+                  value={newInterview.duration_minutes.toString()}
+                  onValueChange={(value) => {
+                    const duration = INTERVIEW_DURATION_OPTIONS.find(
+                      (option) => option.toString() === value
+                    );
+                    if (duration) {
+                      setNewInterview({ ...newInterview, duration_minutes: duration });
+                    }
+                  }}
+                >
+                  <SelectTrigger id="duration_minutes">
+                    <SelectValue placeholder="Select interview duration" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {INTERVIEW_DURATION_OPTIONS.map((duration) => (
+                      <SelectItem key={duration} value={duration.toString()}>
+                        {duration} minutes
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+                <p className="text-xs text-muted-foreground">
+                  The interview plan and time limit will match your selection.
+                </p>
+              </div>
+              <div className="space-y-2">
+                <Label htmlFor="question_style">Question Style</Label>
+                <Select
+                  value={newInterview.question_style}
+                  onValueChange={(value) =>
+                    setNewInterview({
+                      ...newInterview,
+                      question_style: value as QuestionStyle,
+                    })
+                  }
+                >
+                  <SelectTrigger>
+                    <SelectValue placeholder="Select question style" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="mixed">Mixed — technical + behavioral</SelectItem>
+                    <SelectItem value="technical">Technical — concepts and knowledge</SelectItem>
+                    <SelectItem value="behavioral">Behavioral — experience and resume</SelectItem>
+                  </SelectContent>
+                </Select>
+                <p className="text-xs text-muted-foreground">
+                  Technical questions are checked for correctness. Behavioral questions get open-ended feedback.
+                </p>
+              </div>
+              <div className="space-y-2">
                 <Label htmlFor="job_description">Job Description (Optional)</Label>
                 <textarea
                   id="job_description"
@@ -200,6 +286,7 @@ export default function InterviewsPage() {
           </DialogContent>
         </Dialog>
       </div>
+      </div>
 
       {isLoading ? (
         <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-3">
@@ -220,7 +307,7 @@ export default function InterviewsPage() {
           {interviews.map((interview) => (
             <Card
               key={interview.id}
-              className="hover:shadow-md transition-shadow"
+              className="enter-up border-border/80 shadow-sm transition-all duration-300 hover:-translate-y-1 hover:border-primary/20 hover:shadow-lg"
             >
               <CardHeader>
                 <div className="flex items-start justify-between">
@@ -251,7 +338,7 @@ export default function InterviewsPage() {
                 <div className="flex items-center justify-between">
                   {getStatusBadge(interview.status)}
                   <span className="text-sm text-muted-foreground">
-                    {interview.turn_count} turns
+                    {interview.duration_minutes ?? 45} min · {interview.turn_count} turns
                   </span>
                 </div>
                 {interview.status === 'pending' && (

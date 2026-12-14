@@ -82,6 +82,17 @@ In Railway dashboard → Variables:
 | `LIVEKIT_API_SECRET` | LiveKit API secret                 | LiveKit |
 | `ENVIRONMENT`        | `production`                       | Manual  |
 | `LOG_LEVEL`          | `INFO`                             | Manual  |
+| `FRONTEND_URL`       | `https://app.your-domain.com`      | Manual  |
+| `CORS_ORIGINS`       | `https://app.your-domain.com`      | Manual  |
+| `GOOGLE_CLIENT_ID`   | OAuth web client ID                | Google  |
+| `GOOGLE_CLIENT_SECRET` | OAuth web client secret          | Google  |
+| `GOOGLE_REDIRECT_URI` | `https://api.your-domain.com/api/v1/auth/google/callback` | Manual |
+| `COOKIE_SECURE`      | `true` (or leave empty in production) | Manual |
+| `COOKIE_SAMESITE`    | `lax`, or `none` for cross-site HTTPS | Manual |
+| `COOKIE_DOMAIN`      | Optional shared parent domain      | Manual  |
+
+Add the production frontend origin and redirect URI to the Google Cloud OAuth
+client. See [Google Sign-In](GOOGLE_AUTH.md) for the complete setup.
 
 ### 4. Deploy Backend API
 
@@ -95,7 +106,7 @@ In Railway dashboard → Variables:
     "dockerfilePath": "Dockerfile"
   },
   "deploy": {
-    "startCommand": "uvicorn src.main:app --host 0.0.0.0 --port $PORT",
+    "startCommand": "alembic upgrade head && uvicorn src.main:app --host 0.0.0.0 --port $PORT",
     "restartPolicyType": "ON_FAILURE",
     "restartPolicyMaxRetries": 10
   }
@@ -195,8 +206,12 @@ In Vercel dashboard → Settings → Environment Variables:
 
 | Variable                  | Value                              | Environment |
 | ------------------------- | ---------------------------------- | ----------- |
-| `NEXT_PUBLIC_API_URL`     | `https://your-app.railway.app`     | Production  |
-| `NEXT_PUBLIC_LIVEKIT_URL` | `wss://your-project.livekit.cloud` | Production  |
+| `NEXT_PUBLIC_API_URL`     | `https://api.your-domain.com`      | Production  |
+| `NEXT_PUBLIC_APP_URL`     | `https://app.your-domain.com`      | Production  |
+
+`NEXT_PUBLIC_API_URL` must exactly match the backend `CORS_ORIGINS` entry. Do not
+put the Google client secret or any other secret in Vercel environment variables
+that start with `NEXT_PUBLIC_`; those values are public.
 
 ### 3. Build Settings
 
@@ -380,6 +395,9 @@ curl https://your-app.railway.app/health
 | **Database connection error** | Verify DATABASE_URL, check PostgreSQL service |
 | **Agent won't connect**       | Verify LiveKit credentials, check agent logs  |
 | **Frontend can't reach API**  | Check CORS settings, verify API URL           |
+| **Google `redirect_uri_mismatch`** | Match `GOOGLE_REDIRECT_URI` to the Google Console redirect URI exactly |
+| **Google login returns 401**  | Check cross-site cookie settings, exact CORS origin, and HTTPS |
+| **Migration fails on startup** | Check `DATABASE_URL`, resolve duplicate case-insensitive emails, run `alembic upgrade head` manually |
 | **High memory usage**         | Enable cleanup, check for memory leaks        |
 | **Slow responses**            | Check database queries, enable Redis caching  |
 
@@ -425,9 +443,20 @@ jobs:
 
 ### API Security
 
-- **CORS:** Configure allowed origins
-- **Rate Limiting:** Implement per endpoint
-- **Authentication:** JWT tokens required
+- **CORS:** Use explicit `CORS_ORIGINS`; wildcards are incompatible with credentialed cookies.
+- **Rate Limiting:** Implement per endpoint.
+- **Authentication:** HttpOnly cookie sessions with short-lived access tokens and rotating, hashed refresh tokens. Legacy Bearer JWTs are still accepted until they expire.
+- **CSRF:** SameSite cookies plus an origin check on cookie-authenticated unsafe requests, and a single-use OAuth state for Google.
+- **Secrets:** Google client secrets and `SECRET_KEY` stay server-side and are never logged.
+- **Cookies:** Use HTTPS, `COOKIE_SECURE=true`, and either `COOKIE_SAMESITE=lax` with a shared site/proxy or `COOKIE_SAMESITE=none` for a split frontend/API. Browsers block third-party cookies when neither is viable.
+
+### Cross-site cookie deployment
+
+If Vercel and Railway are on different registrable domains, the browser treats
+the API cookies as cross-site. Use `COOKIE_SAMESITE=none` with HTTPS and
+`COOKIE_SECURE=true`, or place the frontend and API on subdomains of one
+registrable domain and optionally set `COOKIE_DOMAIN`. A shared reverse proxy is
+the most robust option. See [Google Sign-In](GOOGLE_AUTH.md).
 
 ### Database Security
 

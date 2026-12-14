@@ -230,6 +230,12 @@ class OrchestratorLLMStream(llm.LLMStream):
                     state["code_submissions"] = interview_state.get(
                         "code_submissions", [])
                     state["feedback"] = interview_state.get("feedback")
+                    state["question_style"] = interview_state.get(
+                        "question_style", "mixed")
+                    state["duration_minutes"] = interview_state.get(
+                        "duration_minutes", 45)
+                    state["remaining_minutes"] = interview_state.get(
+                        "remaining_minutes", state["duration_minutes"])
 
                     if self._llm_instance.orchestrator._interview_logger:
                         self._llm_instance.orchestrator._interview_logger.log_checkpoint(
@@ -239,6 +245,22 @@ class OrchestratorLLMStream(llm.LLMStream):
                         )
                         self._llm_instance.orchestrator._interview_logger.log_state(
                             "state_restored_from_checkpoint", state)
+
+            duration_minutes = int(state.get("duration_minutes") or 45)
+            remaining_minutes = float(
+                state.get("remaining_minutes", duration_minutes)
+            )
+            if interview.status == "in_progress" and remaining_minutes <= 0:
+                self._event_ch.send_nowait(llm.ChatChunk(
+                    id="time_limit",
+                    delta=llm.ChoiceDelta(
+                        content=(
+                            f"Your {duration_minutes}-minute interview time has ended. "
+                            "Please submit the interview from the page."
+                        ),
+                    ),
+                ))
+                return
 
             # Execute orchestrator step with user response
             # Code submissions via /submit-code are already in conversation_history
@@ -284,6 +306,16 @@ class OrchestratorLLMStream(llm.LLMStream):
                 except Exception as rollback_error:
                     logger.error(
                         f"Error rolling back transaction: {rollback_error}", exc_info=True)
+
+            # Notify the agent whether it should now wait for an answer
+            if self._llm_instance.on_question_asked:
+                try:
+                    self._llm_instance.on_question_asked(
+                        bool(state.get("awaiting_answer"))
+                    )
+                except Exception as callback_error:
+                    logger.warning(
+                        f"on_question_asked callback failed: {callback_error}")
 
             # Send response to TTS stream (checkpointing handled by LangGraph)
             self._event_ch.send_nowait(llm.ChatChunk(
@@ -365,6 +397,9 @@ class OrchestratorLLM(llm.LLM):
         self.db: "AsyncSession | None" = None
         self.orchestrator: "LangGraphInterviewOrchestrator | None" = None
         self._initialized = False
+        # Called after every turn with whether the interviewer is now waiting
+        # for the candidate's answer (used to start the silence check).
+        self.on_question_asked = None
 
     async def init(self, db: "AsyncSession"):
         """Initialize orchestrator and load interview state.

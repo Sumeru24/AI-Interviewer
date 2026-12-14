@@ -163,6 +163,7 @@ InterviewAI/
 - [API Reference](docs/API.md) - REST API endpoints
 - [Frontend](docs/FRONTEND.md) - Next.js frontend architecture and development
 - [Voice Infrastructure](docs/VOICE_INFRASTRUCTURE.md) - LiveKit setup and agent architecture
+- [Google Sign-In](docs/GOOGLE_AUTH.md) - Google OAuth setup, cookie sessions, and security
 - [User Guide](docs/USER_GUIDE.md) - How to use InterviewAI
 - [Local Development](docs/LOCAL_DEVELOPMENT.md) - Setup and development workflow
 - [LangGraph Guide](docs/LANGGRAPH.md) - State, nodes, and orchestration
@@ -176,6 +177,9 @@ InterviewAI/
 - Node.js 18 or newer
 - A Groq API key
 - A LiveKit Cloud project with API credentials and LiveKit Inference enabled
+- A Google Cloud OAuth 2.0 client for Google sign-in (optional, but required for
+  the **Continue with Google** buttons; see
+  [Google Sign-In](docs/GOOGLE_AUTH.md))
 
 ### 1. Configure credentials
 
@@ -185,19 +189,43 @@ From the repository root, open PowerShell and create a local environment file if
 if (-not (Test-Path .env)) {
   Copy-Item .env.example .env
 }
+```
+
+Open and update `.env`:
+
+```powershell
 notepad .env
 ```
 
-Set these values in `.env`:
+Set at least these values:
 
 ```dotenv
 GROQ_API_KEY=your-groq-api-key
 LIVEKIT_API_KEY=your-livekit-api-key
 LIVEKIT_API_SECRET=your-livekit-api-secret
 LIVEKIT_URL=wss://your-project.livekit.cloud
+
+# Google sign-in (server-side only)
+GOOGLE_CLIENT_ID=your-client-id.apps.googleusercontent.com
+GOOGLE_CLIENT_SECRET=your-client-secret
+GOOGLE_REDIRECT_URI=http://localhost:8003/api/v1/auth/google/callback
 ```
 
-The example file already sets the default LiveKit Inference Cartesia model and interviewer voice. Keep `.env` private; it contains credentials.
+The example file also sets the default LiveKit Inference Cartesia model and interviewer voice.
+Keep `.env` private and never commit real API keys or the Google client secret.
+
+Create the frontend environment file from the example:
+
+```powershell
+Copy-Item .\frontend\.env.local.example .\frontend\.env.local -ErrorAction SilentlyContinue
+```
+
+Set the backend and frontend URLs:
+
+```dotenv
+NEXT_PUBLIC_API_URL=http://localhost:8003
+NEXT_PUBLIC_APP_URL=http://localhost:3001
+```
 
 ### 2. Start the backend services
 
@@ -208,7 +236,22 @@ docker compose up --build -d
 docker compose ps
 ```
 
-This starts PostgreSQL, Redis, the API, and the LiveKit agent. The API creates its database tables on startup.
+This starts PostgreSQL, Redis, the API, and the LiveKit agent. The API applies
+Alembic migrations and ensures its database tables exist on startup.
+
+Verify the API:
+
+```powershell
+Invoke-RestMethod http://localhost:8003/health
+```
+
+Expected result:
+
+```powershell
+status  service
+------  -------
+healthy interviewai
+```
 
 ### 3. Start the frontend
 
@@ -229,6 +272,46 @@ docker compose logs -f api agent
 ```
 
 Press `Ctrl+C` to stop viewing logs. To stop the services, run `docker compose down` from the repository root.
+
+### 4. Optional: enable Google sign-in
+
+Add the Google client ID, client secret, and redirect URI to the backend `.env`
+as shown in step 1, then restart the API. Create the OAuth client and register
+`http://localhost:8003/api/v1/auth/google/callback` in Google Cloud Console using
+the instructions in [Google Sign-In](docs/GOOGLE_AUTH.md). Without credentials,
+the app still works with email/password and shows a configuration message when
+Google sign-in is attempted.
+
+### Troubleshooting
+
+If port `3001` is already in use, find and stop the listener:
+
+```powershell
+netstat -ano | findstr :3001
+Get-NetTCPConnection -LocalPort 3001 -State Listen |
+  ForEach-Object { Stop-Process -Id $_.OwningProcess -Force }
+```
+
+Then restart the frontend:
+
+```powershell
+npm.cmd run dev -- -p 3001
+```
+
+If Docker reports that port `5434` is already allocated, inspect the listener and Docker containers:
+
+```powershell
+netstat -ano | findstr :5434
+docker ps --all
+```
+
+Stop only stale containers for this project, then rebuild the services:
+
+```powershell
+docker compose down
+docker compose up --build -d db redis api agent
+docker compose ps
+```
 
 ## Tech Stack
 

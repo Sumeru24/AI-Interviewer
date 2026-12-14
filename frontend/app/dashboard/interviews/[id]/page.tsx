@@ -1,6 +1,6 @@
 'use client';
 
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useParams } from 'next/navigation';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { Card, CardContent } from '@/components/ui/card';
@@ -15,6 +15,17 @@ import {
   Volume2,
   RefreshCw,
   AlertCircle,
+  Clock3,
+  Code2,
+  ListChecks,
+  BookOpen,
+  Lightbulb,
+  Wifi,
+  WifiOff,
+  Mic,
+  MicOff,
+  Camera,
+  CameraOff,
 } from 'lucide-react';
 import { interviewsApi, Interview } from '@/lib/api/interviews';
 import { voiceApi } from '@/lib/api/voice';
@@ -23,9 +34,19 @@ import dynamic from 'next/dynamic';
 import { toast } from 'sonner';
 import Link from 'next/link';
 import { CodeSandbox } from '@/components/interview/sandbox';
+import { ProblemPanel } from '@/components/interview/problem-panel';
+import { InterviewPlanPanel } from '@/components/interview/interview-plan-panel';
 import { useLiveKitRoom } from '@/hooks/use-livekit-room';
-import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
-import { InterviewSkillCard } from '@/components/analytics/interview-skill-card';
+import { useInterviewReport } from '@/hooks/use-interview-report';
+import { InterviewIntelligenceReportView } from '@/components/report/interview-report-view';
+import {
+  ReportFailedState,
+  ReportFetchErrorState,
+  ReportGeneratingState,
+  ReportInsufficientState,
+  ReportIntroState,
+  ReportLoadingState,
+} from '@/components/report/report-states';
 
 // Dynamically import components to avoid SSR issues
 const AvatarWithWaves = dynamic(
@@ -55,7 +76,16 @@ export default function InterviewDetailPage() {
   const [voiceToken, setVoiceToken] = useState<{ token: string; url: string } | null>(null);
   const [showVoiceVideo, setShowVoiceVideo] = useState(false);
   const [agentReady, setAgentReady] = useState(false);
+  const [workspaceTab, setWorkspaceTab] = useState<'code' | 'problem' | 'plan' | 'hints'>('plan');
+  const [isMicMuted, setIsMicMuted] = useState(true);
+  const [isCameraEnabled, setIsCameraEnabled] = useState(false);
+  const [now, setNow] = useState(() => Date.now());
   const queryClient = useQueryClient();
+
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, []);
   const { user } = useAuthStore();
 
   // Use the custom LiveKit hook - handles all connection lifecycle
@@ -203,15 +233,55 @@ export default function InterviewDetailPage() {
     },
   });
 
-  const canRespond = interview?.status === 'in_progress';
-  const isCompleted = interview?.status === 'completed';
+  useEffect(() => {
+    if (interview?.status === 'in_progress') {
+      setWorkspaceTab('code');
+    }
+  }, [interview?.status]);
 
-  // Fetch skill breakdown for completed interviews
-  const { data: skillBreakdown, isLoading: skillBreakdownLoading } = useQuery({
-    queryKey: ['interview-skills', interviewId],
-    queryFn: () => interviewsApi.getInterviewSkills(interviewId),
-    enabled: isCompleted && !!interviewId,
-  });
+  const isCompleted = interview?.status === 'completed';
+  const interviewDurationMinutes = interview?.duration_minutes ?? 45;
+  const INTERVIEW_DURATION_SECONDS = interviewDurationMinutes * 60;
+  const normalizeUtcTimestamp = (timestamp: string) =>
+    /(?:Z|[+-]\d{2}:\d{2})$/.test(timestamp) ? timestamp : `${timestamp}Z`;
+  const startedAtMs = interview?.started_at
+    ? new Date(normalizeUtcTimestamp(interview.started_at)).getTime()
+    : null;
+  const elapsedSeconds = startedAtMs
+    ? Math.max(0, Math.floor((now - startedAtMs) / 1000))
+    : 0;
+  const remainingSeconds = Math.max(0, INTERVIEW_DURATION_SECONDS - elapsedSeconds);
+  const timeExpired = !!startedAtMs && remainingSeconds === 0;
+  const canRespond = interview?.status === 'in_progress' && !timeExpired;
+  const questionCount = interview?.conversation_history?.filter(
+    (message) => message.role === 'assistant' && !!message.metadata?.question_record
+  ).length ?? 0;
+  const responseCount = interview?.conversation_history?.filter(
+    (message) => message.role === 'user' && !!message.content.trim()
+  ).length ?? 0;
+  const exerciseHints = Array.isArray(interview?.sandbox?.hints_provided)
+    ? interview.sandbox.hints_provided.filter(
+        (hint): hint is string => typeof hint === 'string' && !!hint.trim()
+      )
+    : [];
+
+  const formatClock = (seconds: number) => {
+    const minutes = Math.floor(seconds / 60);
+    const remainder = seconds % 60;
+    return `${minutes}:${remainder.toString().padStart(2, '0')}`;
+  };
+
+  // The completed-interview report is generated on demand and polled while it
+  // is being built in the background.
+  const {
+    data: reportEnvelope,
+    isLoading: reportLoading,
+    error: reportError,
+    refetch: refetchReport,
+    generateAsync: generateReportAsync,
+    generateError,
+    isStartingGeneration,
+  } = useInterviewReport(interviewId, isCompleted);
 
   // Get voice token mutation
   const voiceTokenMutation = useMutation({
@@ -276,8 +346,36 @@ export default function InterviewDetailPage() {
   };
 
   const handleComplete = () => {
+    if (timeExpired) {
+      toast.warning(`The ${interviewDurationMinutes}-minute interview window has ended. Your interview is ready to submit.`);
+    }
     if (confirm('Are you sure you want to complete this interview?')) {
       completeMutation.mutate();
+    }
+  };
+
+  const handleGenerateReport = async (force: boolean) => {
+    try {
+      const result = await generateReportAsync(force);
+      if (result.status === 'generating') {
+        toast.info('The intelligence report is being generated from your interview evidence.');
+      } else if (result.status === 'insufficient_data') {
+        toast.info('There was not enough substantive evidence for a scored report.');
+      } else if (result.status === 'ready') {
+        toast.success('The intelligence report is ready.');
+      }
+    } catch (error: any) {
+      toast.error(error?.message || 'Could not generate the intelligence report');
+    }
+  };
+
+  const handleRegenerateReport = () => {
+    if (
+      confirm(
+        'Rebuild the report from the stored interview evidence? This replaces the current report.'
+      )
+    ) {
+      void handleGenerateReport(true);
     }
   };
 
@@ -331,7 +429,7 @@ export default function InterviewDetailPage() {
 
   if (isLoading) {
     return (
-      <div className="h-screen flex flex-col">
+      <div className="h-[calc(100vh-65px)] flex flex-col">
         <Skeleton className="h-16 w-full" />
         <div className="flex-1 flex">
           <Skeleton className="w-96 h-full" />
@@ -343,7 +441,7 @@ export default function InterviewDetailPage() {
 
   if (!interview) {
     return (
-      <div className="h-screen flex items-center justify-center">
+      <div className="h-[calc(100vh-65px)] flex items-center justify-center">
         <Card>
           <CardContent className="py-12 text-center">
             <p className="text-muted-foreground">Interview not found</p>
@@ -357,21 +455,59 @@ export default function InterviewDetailPage() {
   }
 
   return (
-    <div className="h-screen flex flex-col">
-      {/* Top Navigation Bar with Buttons */}
-      <div className="border-b border-border bg-background px-4 py-3 flex items-center justify-between">
-        <div className="flex items-center space-x-4">
-          <Button variant="ghost" size="sm" asChild>
+    <div className="h-[calc(100vh-65px)] flex flex-col">
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#344338] bg-[#172219] px-3 py-3 text-white sm:px-5">
+        <div className="flex min-w-0 items-center gap-2 sm:gap-4">
+          <Button variant="ghost" size="sm" className="shrink-0 text-white hover:bg-white/10 hover:text-white" asChild>
             <Link href="/dashboard/interviews">
               <ArrowLeft className="mr-2 h-4 w-4" />
               Back
             </Link>
           </Button>
-          <div>
-            <h1 className="text-lg font-semibold">{interview.title}</h1>
+          <div className="min-w-0">
+            <h1 className="truncate text-base font-semibold sm:text-lg">{interview.title}</h1>
+            <p className="mt-0.5 truncate text-[11px] capitalize text-white/60 sm:text-xs">
+              {interview.question_style ?? 'mixed'} interview
+              <span className="px-1.5">·</span>
+              {interviewDurationMinutes} minutes
+              <span className="px-1.5">·</span>
+              {questionCount} questions
+              <span className="px-1.5">·</span>
+              {responseCount} responses
+            </p>
           </div>
         </div>
-        <div className="flex items-center space-x-2">
+        <div className="flex flex-wrap items-center justify-end gap-2">
+          {canRespond && showVoiceVideo && (
+            <span className="inline-flex items-center gap-1.5 rounded-full border border-white/15 bg-white/10 px-2.5 py-1.5 text-xs text-white/90">
+              {isConnected ? <Wifi className="h-3.5 w-3.5 text-emerald-300" /> : <WifiOff className="h-3.5 w-3.5 text-amber-300" />}
+              {isConnected ? 'Room connected' : isConnecting ? 'Connecting' : 'Room offline'}
+            </span>
+          )}
+          {canRespond && isConnected && (
+            <>
+              <span
+                className="inline-flex items-center gap-1.5 rounded-full border border-white/15 bg-white/10 px-2.5 py-1.5 text-xs text-white/90"
+                title={isMicMuted ? 'Microphone muted' : 'Microphone on'}
+              >
+                {isMicMuted ? <MicOff className="h-3.5 w-3.5 text-amber-300" /> : <Mic className="h-3.5 w-3.5 text-emerald-300" />}
+                <span className="hidden sm:inline">{isMicMuted ? 'Muted' : 'Mic on'}</span>
+              </span>
+              <span
+                className="inline-flex items-center gap-1.5 rounded-full border border-white/15 bg-white/10 px-2.5 py-1.5 text-xs text-white/90"
+                title={isCameraEnabled ? 'Camera on' : 'Camera off'}
+              >
+                {isCameraEnabled ? <Camera className="h-3.5 w-3.5 text-emerald-300" /> : <CameraOff className="h-3.5 w-3.5 text-amber-300" />}
+                <span className="hidden sm:inline">{isCameraEnabled ? 'Camera on' : 'Camera off'}</span>
+              </span>
+            </>
+          )}
+          {canRespond && (
+            <div className={`flex items-center gap-2 rounded-full border px-3 py-2 text-sm font-semibold ${timeExpired || remainingSeconds <= 60 ? 'border-red-300/40 bg-red-500/15 text-red-100' : remainingSeconds <= 300 ? 'border-amber-300/40 bg-amber-500/15 text-amber-100' : 'border-white/15 bg-white/10 text-white'}`}>
+              <Clock3 className="h-4 w-4" />
+              <span>{timeExpired ? 'Time ended' : formatClock(remainingSeconds)}</span>
+            </div>
+          )}
           {interview.status === 'pending' && (
             <Button
               onClick={handleStart}
@@ -505,81 +641,66 @@ export default function InterviewDetailPage() {
         </div>
       )}
 
+      {timeExpired && !isCompleted && (
+        <div className="flex items-center justify-between border-b border-red-200 bg-red-50 px-5 py-3 text-red-800">
+          <div className="flex items-center gap-2">
+            <AlertCircle className="h-4 w-4" />
+            <span className="text-sm font-semibold">The {interviewDurationMinutes}-minute interview window has ended.</span>
+          </div>
+          <Button size="sm" variant="destructive" onClick={handleComplete} disabled={completeMutation.isPending}>
+            Submit interview
+          </Button>
+        </div>
+      )}
+
       {/* Main Content Area */}
-      <div className="flex-1 flex min-h-0">
+      <div className="flex flex-1 min-h-0 flex-col overflow-y-auto md:flex-row md:overflow-hidden">
         {isCompleted ? (
-          <Tabs defaultValue="skills" className="flex-1 flex flex-col min-h-0 w-full">
-            <div className="border-b border-border px-4 pt-4">
-              <TabsList>
-                <TabsTrigger value="skills">Skill Breakdown</TabsTrigger>
-                <TabsTrigger value="transcript">Transcript</TabsTrigger>
-              </TabsList>
-            </div>
-            
-            <TabsContent value="skills" className="flex-1 overflow-y-auto p-4 mt-0">
-              {skillBreakdownLoading ? (
-                <div className="space-y-4">
-                  <Card>
-                    <CardContent className="p-6">
-                      <Skeleton className="h-64 w-full" />
-                    </CardContent>
-                  </Card>
-                </div>
-              ) : skillBreakdown ? (
-                <InterviewSkillCard breakdown={skillBreakdown} />
-              ) : (
-                <Card>
-                  <CardContent className="p-12 text-center">
-                    <p className="text-muted-foreground">
-                      Skill breakdown not available yet. The analysis may still be processing.
-                    </p>
-                  </CardContent>
-                </Card>
-              )}
-            </TabsContent>
-            
-            <TabsContent value="transcript" className="flex-1 overflow-y-auto p-4 mt-0">
-              <Card className="h-full">
-                <CardContent className="p-6">
-                  <h3 className="font-semibold mb-4">Interview Transcript</h3>
-                  <div className="space-y-4">
-                    {interview.conversation_history && interview.conversation_history.length > 0 ? (
-                      interview.conversation_history
-                        .filter(msg => msg.role !== 'system')
-                        .map((msg, idx) => (
-                          <div
-                            key={idx}
-                            className={`p-3 rounded-lg ${
-                              msg.role === 'user'
-                                ? 'bg-primary/10 ml-8'
-                                : 'bg-muted mr-8'
-                            }`}
-                          >
-                            <div className="font-semibold text-sm mb-1">
-                              {msg.role === 'user' ? 'You' : 'Interviewer'}
-                            </div>
-                            <div className="text-sm whitespace-pre-wrap">{msg.content}</div>
-                            {msg.timestamp && (
-                              <div className="text-xs text-muted-foreground mt-1">
-                                {new Date(msg.timestamp).toLocaleString()}
-                              </div>
-                            )}
-                          </div>
-                        ))
-                    ) : (
-                      <p className="text-sm text-muted-foreground text-center py-4">
-                        No transcript available.
-                      </p>
-                    )}
-                  </div>
-                </CardContent>
-              </Card>
-            </TabsContent>
-          </Tabs>
+          <div className="flex-1 overflow-y-auto">
+            {reportLoading ? (
+              <ReportLoadingState />
+            ) : reportError ? (
+              <ReportFetchErrorState
+                error={reportError as Error}
+                onRetry={() => void refetchReport()}
+              />
+            ) : !reportEnvelope ? (
+              <ReportLoadingState />
+            ) : reportEnvelope.status === 'ready' && reportEnvelope.report ? (
+              <InterviewIntelligenceReportView
+                report={reportEnvelope.report}
+                transcript={interview.conversation_history}
+                onRegenerate={handleRegenerateReport}
+                isRegenerating={isStartingGeneration}
+              />
+            ) : reportEnvelope.status === 'generating' ? (
+              <ReportGeneratingState interview={interview} />
+            ) : reportEnvelope.status === 'insufficient_data' ? (
+              <ReportInsufficientState
+                envelope={reportEnvelope}
+                interview={interview}
+                onRegenerate={() => void handleGenerateReport(true)}
+                isRegenerating={isStartingGeneration}
+              />
+            ) : reportEnvelope.status === 'failed' ? (
+              <ReportFailedState
+                envelope={reportEnvelope}
+                onRetry={() => void handleGenerateReport(false)}
+                isRetrying={isStartingGeneration}
+              />
+            ) : (
+              <ReportIntroState
+                interview={interview}
+                onGenerate={() => void handleGenerateReport(false)}
+                isStarting={isStartingGeneration}
+                error={generateError?.message ?? null}
+              />
+            )}
+          </div>
         ) : (
           <>
             {/* Left Side - 1/3 width (Video Area + Transcription) */}
-            <div className="w-1/3 border-r border-border flex flex-col">
+            <div className="flex min-h-[360px] w-full shrink-0 flex-col border-b border-border md:min-h-0 md:w-1/3 md:border-b-0 md:border-r">
               {/* Connection Status Banner */}
               {showVoiceVideo && roomState === 'disconnected' && (
                 <div className="bg-destructive/10 border-b border-destructive/20 px-4 py-3 flex items-center justify-between">
@@ -634,6 +755,7 @@ export default function InterviewDetailPage() {
                 <ParticipantVideo 
                   room={roomInstance} 
                   userName={user?.full_name || 'You'}
+                  isMicMuted={isMicMuted}
                 />
                 
                 {/* Right Column: Interviewer Avatar with Waves */}
@@ -643,13 +765,21 @@ export default function InterviewDetailPage() {
               {/* Room Controls (Mute/Video) - Only show when connected */}
               {isConnected && (
                 <div className="px-4 pb-2">
-                  <RoomControls room={roomInstance} />
+                  <RoomControls
+                    room={roomInstance}
+                    onMuteChange={setIsMicMuted}
+                    onVideoChange={setIsCameraEnabled}
+                  />
                 </div>
               )}
               
-              {/* Bottom: Real-time Transcription */}
+              {/* Conversation, live transcription, and private notes */}
               <div className="flex-1 min-h-0 p-4 pt-0">
-                <TranscriptionDisplay room={roomInstance} />
+                <TranscriptionDisplay
+                  room={roomInstance}
+                  interviewId={interviewId}
+                  conversationHistory={interview.conversation_history}
+                />
               </div>
             </>
           ) : (
@@ -694,33 +824,190 @@ export default function InterviewDetailPage() {
               )}
               
               <div className="flex-1">
-                <Card>
-                  <CardContent className="h-full flex items-center justify-center">
-                    <p className="text-sm text-muted-foreground text-center">
-                      Transcription will appear here once the interview starts
-                    </p>
-                  </CardContent>
-                </Card>
+                {canRespond ? (
+                  <TranscriptionDisplay
+                    room={roomInstance}
+                    interviewId={interviewId}
+                    conversationHistory={interview.conversation_history}
+                  />
+                ) : (
+                  <Card className="h-full">
+                    <CardContent className="flex h-full items-center justify-center">
+                      <p className="text-center text-sm text-muted-foreground">
+                        Conversation and live transcript will appear here once the interview starts.
+                      </p>
+                    </CardContent>
+                  </Card>
+                )}
               </div>
             </div>
               )}
             </div>
 
-            {/* Right Side - 2/3 width (Sandbox) */}
-            <div className="w-2/3 min-w-0 p-4">
+            {/* Right Side - detailed plan before start; keep the editor mounted while switching tabs. */}
+            <div className="flex h-[70vh] w-full min-w-0 shrink-0 flex-col p-4 md:h-full md:w-2/3">
               {canRespond ? (
-                <CodeSandbox interviewId={interviewId} />
-              ) : (
-                <div className="h-full flex items-center justify-center">
-                  <Card>
-                    <CardContent className="py-12 text-center">
-                      <p className="text-muted-foreground">
-                        Start the interview to access the code editor
-                      </p>
-                    </CardContent>
-                  </Card>
+                <div
+                  role="tablist"
+                  aria-label="Interview workspace"
+                  onKeyDown={(event) => {
+                    if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
+                    const tabs = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="tab"]'));
+                    const currentIndex = tabs.findIndex((tab) => tab === document.activeElement);
+                    if (currentIndex < 0) return;
+                    event.preventDefault();
+                    const nextIndex = event.key === 'Home'
+                      ? 0
+                      : event.key === 'End'
+                        ? tabs.length - 1
+                        : (currentIndex + (event.key === 'ArrowRight' ? 1 : -1) + tabs.length) % tabs.length;
+                    tabs[nextIndex].focus();
+                    tabs[nextIndex].click();
+                  }}
+                  className="mb-3 inline-flex max-w-full w-fit shrink-0 gap-1 overflow-x-auto rounded-lg border border-border bg-muted/40 p-1"
+                >
+                  <button
+                    id="interview-code-tab"
+                    type="button"
+                    role="tab"
+                    aria-selected={workspaceTab === 'code'}
+                    tabIndex={workspaceTab === 'code' ? 0 : -1}
+                    aria-controls="interview-code-panel"
+                    onClick={() => setWorkspaceTab('code')}
+                    className={`inline-flex items-center gap-2 rounded-md px-3 py-2 text-sm font-medium transition-colors ${
+                      workspaceTab === 'code' ? 'bg-background text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground'
+                    }`}
+                  >
+                    <Code2 className="h-4 w-4" />
+                    Code
+                  </button>
+                  <button
+                    id="interview-problem-tab"
+                    type="button"
+                    role="tab"
+                    aria-selected={workspaceTab === 'problem'}
+                    tabIndex={workspaceTab === 'problem' ? 0 : -1}
+                    aria-controls="interview-problem-panel"
+                    onClick={() => setWorkspaceTab('problem')}
+                    className={`inline-flex items-center gap-2 rounded-md px-3 py-2 text-sm font-medium transition-colors ${
+                      workspaceTab === 'problem' ? 'bg-background text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground'
+                    }`}
+                  >
+                    <BookOpen className="h-4 w-4" />
+                    Problem
+                  </button>
+                  <button
+                    id="interview-plan-tab"
+                    type="button"
+                    role="tab"
+                    aria-selected={workspaceTab === 'plan'}
+                    tabIndex={workspaceTab === 'plan' ? 0 : -1}
+                    aria-controls="interview-plan-panel"
+                    onClick={() => setWorkspaceTab('plan')}
+                    className={`inline-flex items-center gap-2 rounded-md px-3 py-2 text-sm font-medium transition-colors ${
+                      workspaceTab === 'plan' ? 'bg-background text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground'
+                    }`}
+                  >
+                    <ListChecks className="h-4 w-4" />
+                    Plan
+                  </button>
+                  {exerciseHints.length > 0 && (
+                    <button
+                      id="interview-hints-tab"
+                      type="button"
+                      role="tab"
+                      aria-selected={workspaceTab === 'hints'}
+                      tabIndex={workspaceTab === 'hints' ? 0 : -1}
+                      aria-controls="interview-hints-panel"
+                      onClick={() => setWorkspaceTab('hints')}
+                      className={`inline-flex items-center gap-2 rounded-md px-3 py-2 text-sm font-medium transition-colors ${
+                        workspaceTab === 'hints' ? 'bg-background text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground'
+                      }`}
+                    >
+                      <Lightbulb className="h-4 w-4" />
+                      Hints
+                    </button>
+                  )}
                 </div>
-              )}
+              ) : null}
+              <div className="min-h-0 flex-1">
+                {canRespond ? (
+                  <>
+                    <div
+                      id="interview-code-panel"
+                      role="tabpanel"
+                      aria-labelledby="interview-code-tab"
+                      hidden={workspaceTab !== 'code'}
+                      className="h-full min-h-0"
+                    >
+                      <CodeSandbox interviewId={interviewId} />
+                    </div>
+                    <div
+                      id="interview-problem-panel"
+                      role="tabpanel"
+                      aria-labelledby="interview-problem-tab"
+                      hidden={workspaceTab !== 'problem'}
+                      className="h-full min-h-0"
+                    >
+                      <ProblemPanel sandbox={interview.sandbox} />
+                    </div>
+                    <div
+                      id="interview-plan-panel"
+                      role="tabpanel"
+                      aria-labelledby="interview-plan-tab"
+                      hidden={workspaceTab !== 'plan'}
+                      className="h-full min-h-0"
+                    >
+                      <InterviewPlanPanel
+                        interviewTitle={interview.title}
+                        questionStyle={interview.question_style}
+                        durationMinutes={interviewDurationMinutes}
+                        interviewStatus={interview.status}
+                        elapsedSeconds={elapsedSeconds}
+                        remainingSeconds={remainingSeconds}
+                      />
+                    </div>
+                    {exerciseHints.length > 0 && (
+                      <div
+                        id="interview-hints-panel"
+                        role="tabpanel"
+                        aria-labelledby="interview-hints-tab"
+                        hidden={workspaceTab !== 'hints'}
+                        className="h-full min-h-0 overflow-y-auto rounded-2xl border border-slate-200 bg-white p-5 shadow-sm"
+                      >
+                        <div className="mb-5 flex items-center gap-3">
+                          <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-amber-50 text-amber-700">
+                            <Lightbulb className="h-4 w-4" />
+                          </span>
+                          <div>
+                            <h2 className="text-sm font-semibold text-slate-900">Interviewer hints</h2>
+                            <p className="mt-0.5 text-xs text-slate-500">Hints already shared by the interviewer</p>
+                          </div>
+                        </div>
+                        <ol className="space-y-3">
+                          {exerciseHints.map((hint, index) => (
+                            <li key={`${index}-${hint}`} className="flex gap-3 rounded-xl border border-slate-100 bg-slate-50/70 p-3.5">
+                              <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-white text-xs font-semibold text-emerald-700 shadow-sm">
+                                {index + 1}
+                              </span>
+                              <p className="whitespace-pre-wrap pt-0.5 text-sm leading-6 text-slate-700">{hint}</p>
+                            </li>
+                          ))}
+                        </ol>
+                      </div>
+                    )}
+                  </>
+                ) : (
+                  <InterviewPlanPanel
+                    interviewTitle={interview.title}
+                    questionStyle={interview.question_style}
+                    durationMinutes={interviewDurationMinutes}
+                    interviewStatus={interview.status}
+                    elapsedSeconds={elapsedSeconds}
+                    remainingSeconds={remainingSeconds}
+                  />
+                )}
+              </div>
             </div>
           </>
         )}

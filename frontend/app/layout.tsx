@@ -15,6 +15,7 @@ const geistMono = Geist_Mono({
 });
 
 export const metadata: Metadata = {
+  metadataBase: new URL(process.env.NEXT_PUBLIC_APP_URL ?? "http://localhost:3001"),
   title: "InterviewAI - AI-Powered Interview Preparation",
   description: "Prepare for interviews with AI-powered practice sessions, resume analysis, and live code practice",
   keywords: ["interview", "practice", "AI", "coding", "resume"],
@@ -43,7 +44,7 @@ export const metadata: Metadata = {
       { url: "/favicon.svg", type: "image/svg+xml" },
     ],
     shortcut: "/favicon.svg",
-    apple: "/icon",
+    apple: "/apple-touch-icon.png",
   },
   manifest: "/site.webmanifest",
 };

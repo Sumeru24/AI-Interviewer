@@ -113,6 +113,131 @@ async def entrypoint(ctx: JobContext):
         # Brief delay to ensure TTS audio output is initialized
         await asyncio.sleep(0.5)
 
+        # ------------------------------------------------------------------
+        # Silence handling: after a question, wait ~12s. If the candidate is
+        # still silent, ask whether they know the answer. If they stay silent
+        # for another ~12s, treat it as "I don't know" and continue.
+        # ------------------------------------------------------------------
+        if resources.session and resources.orchestrator_llm:
+            from src.core.config import settings
+            from src.agents.tts_utils import prepare_text_for_tts
+
+            def cancel_silence_task():
+                task = resources.silence_task
+                if task and not task.done():
+                    if task is not asyncio.current_task():
+                        task.cancel()
+                    else:
+                        resources.silence_task = None
+                        return
+
+                resources.silence_task = None
+
+            async def silence_watch():
+                completed_fallback = False
+                try:
+                    await asyncio.sleep(settings.VOICE_SILENCE_CHECK_SECONDS)
+                    if not resources.awaiting_answer or not resources.session:
+                        return
+
+                    logger.info(
+                        "No answer after %.0fs; checking whether the candidate knows the answer",
+                        settings.VOICE_SILENCE_CHECK_SECONDS,
+                    )
+                    await resources.session.say(
+                        prepare_text_for_tts(settings.VOICE_SILENCE_PROMPT_TEXT)
+                    )
+
+                    if not resources.awaiting_answer:
+                        return
+
+                    await asyncio.sleep(settings.VOICE_SILENCE_MOVE_ON_SECONDS)
+                    if not resources.awaiting_answer or not resources.session:
+                        return
+
+                    logger.info(
+                        "Still no answer; treating silence as \"I don't know\"")
+                    resources.awaiting_answer = False
+                    resources.silence_in_fallback = True
+                    await resources.session.generate_reply(
+                        user_input=settings.VOICE_SILENCE_ASSUMED_RESPONSE
+                    )
+                    completed_fallback = True
+                except asyncio.CancelledError:
+                    pass
+                except RuntimeError as e:
+                    # The session can be closed while we wait (candidate
+                    # disconnected or interview completed); stop quietly.
+                    if "isn't running" in str(e):
+                        logger.info(
+                            "Agent session closed; stopping silence check")
+                    else:
+                        logger.error(
+                            f"Silence check failed: {e}", exc_info=True)
+                except Exception as e:
+                    logger.error(
+                        f"Silence check failed: {e}", exc_info=True)
+                finally:
+                    resources.silence_in_fallback = False
+                    if resources.silence_task is asyncio.current_task():
+                        resources.silence_task = None
+
+                    # The fallback reply ends with a new question. Start a new
+                    # timer for that question if the agent already went back
+                    # to listening before this task finished.
+                    if completed_fallback and resources.awaiting_answer:
+                        await asyncio.sleep(0.2)
+                        if resources.agent_state == "listening":
+                            start_silence_watch()
+
+            def start_silence_watch():
+                existing = resources.silence_task
+                if existing and not existing.done():
+                    return
+                resources.silence_task = asyncio.create_task(silence_watch())
+
+            def on_question_asked(awaiting_answer: bool):
+                resources.awaiting_answer = awaiting_answer
+                # The fallback calls generate_reply from the silence task
+                # itself, so leave that task alone; it restarts the timer once
+                # the new question has finished playing.
+                if resources.silence_in_fallback:
+                    return
+                if not awaiting_answer:
+                    cancel_silence_task()
+                    return
+
+                # A new question always resets the silent-answer timer. The
+                # fresh timer is started when the agent goes back to listening.
+                task = resources.silence_task
+                if task and not task.done() and task is not asyncio.current_task():
+                    task.cancel()
+                    resources.silence_task = None
+
+            resources.orchestrator_llm.on_question_asked = on_question_asked
+
+            @resources.session.on("agent_state_changed")
+            def on_agent_state_changed(ev):
+                resources.agent_state = ev.new_state
+                if ev.new_state == "listening" and resources.awaiting_answer:
+                    start_silence_watch()
+
+            @resources.session.on("user_state_changed")
+            def on_user_state_changed(ev):
+                if ev.new_state == "speaking":
+                    logger.info(
+                        "Candidate started speaking; cancelling silence check")
+                    cancel_silence_task()
+
+            @resources.session.on("close")
+            def on_session_closed(ev):
+                # Room/participant gone or interview finished: stop the
+                # silence timer so it doesn't try to speak into a dead
+                # session or restart itself.
+                resources.awaiting_answer = False
+                resources.agent_state = None
+                cancel_silence_task()
+
         def handle_data_message(data_packet):
             """Handle data messages, including test audio requests."""
             try:

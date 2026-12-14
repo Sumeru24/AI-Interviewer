@@ -1,5 +1,6 @@
 """Service for managing interview state between database and LangGraph."""
 
+from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Optional
 from src.models.interview import Interview
 
@@ -73,6 +74,19 @@ def interview_to_state(interview: Interview, user: Optional["User"] = None) -> "
 
     sandbox_submissions = code_submissions.copy()
     resume_exploration = {}
+    duration_minutes = int(
+        getattr(interview, "duration_minutes", 45)
+        or 45
+    )
+    remaining_minutes = float(duration_minutes)
+    if interview.started_at:
+        started_at = interview.started_at
+        if started_at.tzinfo is None:
+            started_at = started_at.replace(tzinfo=timezone.utc)
+        elapsed_minutes = (
+            datetime.now(timezone.utc) - started_at
+        ).total_seconds() / 60
+        remaining_minutes = max(0.0, duration_minutes - elapsed_minutes)
 
     # Sanitize conversation_history: filter messages with mismatched interview_id or invalid timestamps
     conversation_history = interview.conversation_history or []
@@ -95,7 +109,6 @@ def interview_to_state(interview: Interview, user: Optional["User"] = None) -> "
             msg_timestamp = msg.get("timestamp")
             if msg_timestamp and interview.created_at:
                 try:
-                    from datetime import datetime
                     if isinstance(msg_timestamp, str):
                         msg_dt = datetime.fromisoformat(msg_timestamp.replace('Z', '+00:00'))
                     else:
@@ -127,8 +140,12 @@ def interview_to_state(interview: Interview, user: Optional["User"] = None) -> "
         "job_description": interview.job_description,
         "conversation_history": sanitized_history,
         "turn_count": interview.turn_count,
+        "duration_minutes": duration_minutes,
+        "remaining_minutes": remaining_minutes,
         "questions_asked": questions_asked,
         "current_question": None,
+        "current_question_reference": None,
+        "question_style": getattr(interview, "question_style", None) or "mixed",
         "resume_exploration": resume_exploration,
         "detected_intents": [],
         "active_user_request": None,
@@ -149,6 +166,10 @@ def interview_to_state(interview: Interview, user: Optional["User"] = None) -> "
         "next_node": None,
         "checkpoints": checkpoints,
         "answer_quality": 0.0,
+        "answer_assessment": None,
+        "answer_feedback": None,
+        "awaiting_answer": False,
+        "last_action": None,
         "next_message": None,
         "last_response": None,
         "current_code": None,

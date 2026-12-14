@@ -1,9 +1,8 @@
 """Database models."""
 
-from src.models.user import User
-from src.models.resume import Resume
+from src.models.auth_session import AuthSession
 from src.models.interview import Interview
+from src.models.resume import Resume
+from src.models.user import User
 
-__all__ = ["User", "Resume", "Interview"]
-
-
+__all__ = ["AuthSession", "Interview", "Resume", "User"]

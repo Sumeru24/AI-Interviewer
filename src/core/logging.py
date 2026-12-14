@@ -7,6 +7,23 @@ from pathlib import Path
 from src.core.config import settings
 
 
+class SensitiveQueryFilter(logging.Filter):
+    """Remove OAuth code/state query parameters from access logs."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        args = record.args
+        if record.name == "uvicorn.access" and isinstance(args, tuple) and len(args) > 2:
+            path = str(args[2])
+            if "?" in path and (
+                "/auth/google/callback" in path
+                or "code=" in path
+                or "state=" in path
+            ):
+                cleaned = path.split("?", 1)[0] + "?<redacted>"
+                record.args = (*args[:2], cleaned, *args[3:])
+        return True
+
+
 def setup_logging() -> None:
     """Configure application logging."""
     log_level = getattr(logging, settings.LOG_LEVEL.upper(), logging.INFO)
@@ -37,6 +54,7 @@ def setup_logging() -> None:
 
     # Set specific loggers
     logging.getLogger("uvicorn").setLevel(logging.INFO)
+    logging.getLogger("uvicorn.access").addFilter(SensitiveQueryFilter())
     logging.getLogger("sqlalchemy.engine").setLevel(
         logging.INFO if settings.ENVIRONMENT == "development" else logging.WARNING
     )

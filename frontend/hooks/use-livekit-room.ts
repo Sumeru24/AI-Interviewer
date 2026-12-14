@@ -26,7 +26,15 @@ export function useLiveKitRoom({
   const roomRef = useRef<Room | null>(null);
   const mountedRef = useRef(false);
   const connectingRef = useRef(false);
+  const intentionallyDisconnectingRef = useRef(false);
   const remoteAudioElementRef = useRef<HTMLAudioElement | null>(null);
+  const onConnectedRef = useRef(onConnected);
+  const onDisconnectedRef = useRef(onDisconnected);
+  const onErrorRef = useRef(onError);
+
+  onConnectedRef.current = onConnected;
+  onDisconnectedRef.current = onDisconnected;
+  onErrorRef.current = onError;
 
   const [state, setState] = useState<ConnectionState>('idle');
   const [error, setError] = useState<Error | null>(null);
@@ -61,22 +69,25 @@ export function useLiveKitRoom({
       room.on(RoomEvent.Connected, () => {
         console.log('✅ LiveKit connected');
         setState('connected');
-        if (onConnected && roomRef.current) {
-          onConnected(roomRef.current);
+        if (onConnectedRef.current && roomRef.current) {
+          onConnectedRef.current(roomRef.current);
         }
       });
 
       room.on(RoomEvent.Disconnected, (reason) => {
+        if (intentionallyDisconnectingRef.current) {
+          return;
+        }
         console.warn('⚠️ LiveKit disconnected', reason);
         setState('disconnected');
-        if (onDisconnected) {
-          onDisconnected(reason);
+        if (onDisconnectedRef.current) {
+          onDisconnectedRef.current(reason);
         }
       });
 
       room.on(RoomEvent.ConnectionStateChanged, (connectionState) => {
         console.log('🔁 Connection state changed:', connectionState);
-        if (connectionState === 'disconnected') {
+        if (connectionState === 'disconnected' && !intentionallyDisconnectingRef.current) {
           setState('disconnected');
         }
       });
@@ -85,7 +96,7 @@ export function useLiveKitRoom({
     }
 
     return roomRef.current;
-  }, [onConnected, onDisconnected]);
+  }, []);
 
   /** Connect */
   const connect = useCallback(async () => {
@@ -99,6 +110,7 @@ export function useLiveKitRoom({
       return;
     }
 
+    intentionallyDisconnectingRef.current = false;
     connectingRef.current = true;
     setState('connecting');
     setError(null);
@@ -108,23 +120,39 @@ export function useLiveKitRoom({
       await room.connect(url, token);
       // State will be updated by Connected event handler
     } catch (err) {
+      if (intentionallyDisconnectingRef.current) {
+        return;
+      }
+
+      const message = err instanceof Error ? err.message : String(err);
+      const isExpectedDisconnect =
+        message.includes('Client initiated disconnect') ||
+        message.includes('cancelled') ||
+        message.includes('canceled');
+
+      if (isExpectedDisconnect) {
+        setState('idle');
+        return;
+      }
+
       console.error('❌ LiveKit connection failed', err);
       const error = err as Error;
       setError(error);
       setState('error');
-      if (onError) {
-        onError(error);
+      if (onErrorRef.current) {
+        onErrorRef.current(error);
       }
     } finally {
       connectingRef.current = false;
     }
-  }, [token, url, getOrCreateRoom, onError]);
+  }, [token, url, getOrCreateRoom]);
 
   /** Manual reconnect */
   const reconnect = useCallback(async () => {
     console.log('🔄 Reconnecting...');
     if (roomRef.current) {
-      roomRef.current.disconnect();
+      intentionallyDisconnectingRef.current = true;
+      void Promise.resolve(roomRef.current.disconnect()).catch(() => {});
       roomRef.current = null;
     }
     // Clean up audio element
@@ -132,6 +160,7 @@ export function useLiveKitRoom({
       remoteAudioElementRef.current.parentNode.removeChild(remoteAudioElementRef.current);
       remoteAudioElementRef.current = null;
     }
+    await Promise.resolve();
     await connect();
   }, [connect]);
 
@@ -139,7 +168,8 @@ export function useLiveKitRoom({
   const disconnect = useCallback(() => {
     if (roomRef.current) {
       console.log('🔌 Disconnecting LiveKit room');
-      roomRef.current.disconnect();
+      intentionallyDisconnectingRef.current = true;
+      void Promise.resolve(roomRef.current.disconnect()).catch(() => {});
       roomRef.current = null;
       setState('disconnected');
     }
@@ -168,7 +198,8 @@ export function useLiveKitRoom({
 
       if (roomRef.current) {
         console.log('🧹 Disconnecting LiveKit room (unmount)');
-        roomRef.current.disconnect();
+        intentionallyDisconnectingRef.current = true;
+        void Promise.resolve(roomRef.current.disconnect()).catch(() => {});
         roomRef.current = null;
       }
 

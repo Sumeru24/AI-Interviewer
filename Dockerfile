@@ -22,6 +22,9 @@ RUN uv pip install --system --no-cache \
     asyncpg>=0.29.0 \
     redis>=5.0.1 \
     authlib>=1.2.1 \
+    google-auth>=2.28.0 \
+    requests>=2.31.0 \
+    httpx>=0.25.2 \
     python-jose[cryptography]>=3.3.0 \
     bcrypt>=4.0.1 \
     python-multipart>=0.0.6 \

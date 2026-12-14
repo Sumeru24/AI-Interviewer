@@ -10,6 +10,7 @@ This is the new architecture following LangGraph best practices:
 import logging
 from typing import Optional
 import instructor
+from langgraph.types import Overwrite
 
 from src.core.ai_client import create_ai_client
 from src.services.analysis.response_analyzer import ResponseAnalyzer
@@ -23,6 +24,19 @@ from src.services.orchestrator.graph import create_interview_graph
 from src.services.orchestrator.nodes import NodeHandler
 
 logger = logging.getLogger(__name__)
+
+# Fields declared with operator.add reducers in InterviewState. The state
+# passed to execute_step is always a full snapshot (restored from the database
+# or a checkpoint), so feeding it back into the graph as-is would append every
+# message/question/intent a second time on each turn. Wrapping them in
+# Overwrite replaces the checkpoint value with the incoming snapshot instead.
+_APPEND_ONLY_STATE_FIELDS = (
+    "conversation_history",
+    "questions_asked",
+    "detected_intents",
+    "code_submissions",
+    "checkpoints",
+)
 
 
 class LangGraphInterviewOrchestrator:
@@ -140,8 +154,21 @@ class LangGraphInterviewOrchestrator:
         # Run the graph
         # LangGraph handles checkpointing internally via MemorySaver for graph execution
         # MemorySaver isolates state by thread_id, so each interview gets its own state
+        #
+        # The append-only fields use operator.add reducers, so passing the full
+        # snapshot directly would duplicate its contents in the checkpoint.
+        # Overwrite writes the snapshot verbatim; nodes still return partial
+        # updates that are appended normally during this run.
+        graph_input = dict(state)
+        for field in _APPEND_ONLY_STATE_FIELDS:
+            if field in graph_input:
+                value = graph_input[field]
+                graph_input[field] = Overwrite(
+                    value=list(value) if value else []
+                )
+
         try:
-            final_state = await graph.ainvoke(state, config)
+            final_state = await graph.ainvoke(graph_input, config)
         except Exception as e:
             logger.error(
                 f"Graph execution failed for interview {interview_id}: {e}", exc_info=True

@@ -200,7 +200,7 @@ export default function ResumesPage() {
       ) : resumes && resumes.length > 0 ? (
         <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-3">
           {resumes.map((resume) => (
-            <Card key={resume.id} className="hover:shadow-md transition-shadow">
+            <Card key={resume.id} className="enter-up border-border/80 shadow-sm transition-all duration-300 hover:-translate-y-1 hover:border-primary/20 hover:shadow-lg">
               <CardHeader>
                 <div className="flex items-start justify-between">
                   <div className="flex items-center space-x-2">

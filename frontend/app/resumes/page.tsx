@@ -112,17 +112,20 @@ export default function ResumesPage() {
   };
 
   return (
-    <div className="p-8">
-      <div className="mb-8 flex items-center justify-between">
-        <div>
-          <h1 className="text-3xl font-bold tracking-tight">Resumes</h1>
-          <p className="text-muted-foreground mt-2">
-            Upload and manage your resumes for personalized interview preparation
-          </p>
-        </div>
+    <div className="mx-auto max-w-7xl space-y-8 px-6 py-8 md:px-10 md:py-10">
+      <div className="relative overflow-hidden rounded-[26px] border border-[#263b2b] bg-[#1f2c21] p-6 text-white md:p-9">
+        <div className="aesthetic-grid absolute inset-0 opacity-25" />
+        <div className="relative flex flex-col justify-between gap-6 md:flex-row md:items-end">
+          <div className="max-w-2xl">
+            <p className="mb-3 text-xs font-semibold uppercase tracking-[.2em] text-emerald-200">Your interview toolkit</p>
+            <h1 className="text-3xl font-semibold tracking-[-.04em] md:text-5xl">Resumes</h1>
+            <p className="mt-3 text-sm leading-6 text-white/65 md:text-base">
+              Add your experience once, then use it to make your interview practice more personal.
+            </p>
+          </div>
         <Dialog open={isUploadOpen} onOpenChange={setIsUploadOpen}>
           <DialogTrigger asChild>
-            <Button>
+            <Button className="shrink-0 bg-white text-[#1f2c21] hover:bg-white/90">
               <Upload className="mr-2 h-4 w-4" />
               Upload Resume
             </Button>
@@ -185,6 +188,7 @@ export default function ResumesPage() {
           </DialogContent>
         </Dialog>
       </div>
+      </div>
 
       {isLoading ? (
         <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-3">
@@ -200,7 +204,7 @@ export default function ResumesPage() {
       ) : resumes && resumes.length > 0 ? (
         <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-3">
           {resumes.map((resume) => (
-            <Card key={resume.id} className="hover:shadow-md transition-shadow">
+            <Card key={resume.id} className="enter-up border-border/80 shadow-sm transition-all duration-300 hover:-translate-y-1 hover:border-primary/20 hover:shadow-lg">
               <CardHeader>
                 <div className="flex items-start justify-between">
                   <div className="flex items-center space-x-2">

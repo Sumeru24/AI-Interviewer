@@ -1,7 +1,7 @@
 """Type definitions for the interview orchestrator."""
 
 import operator
-from typing import TypedDict, Literal, Optional, Annotated
+from typing import TypedDict, Literal, Optional, Annotated, NotRequired
 from pydantic import BaseModel, Field
 
 
@@ -17,6 +17,7 @@ class QuestionRecord(TypedDict):
     resume_anchor: Optional[str]  # project_1, skill_python, etc.
     aspect: str  # challenges, impact, design, tradeoffs, implementation, etc.
     asked_at_turn: int
+    reference_answer: NotRequired[str]  # concise expected answer/key points
 
 
 class UserIntent(TypedDict):
@@ -58,6 +59,8 @@ class InterviewState(TypedDict):
     user_id: int
     resume_id: int | None
     candidate_name: str | None  # User's name for personalization
+    duration_minutes: NotRequired[int]
+    remaining_minutes: NotRequired[float]
 
     # Conversation - APPEND ONLY (uses reducer)
     turn_count: int
@@ -66,6 +69,8 @@ class InterviewState(TypedDict):
     # Questions tracking - APPEND ONLY (uses reducer)
     questions_asked: Annotated[list[QuestionRecord], operator.add]
     current_question: str | None
+    current_question_reference: NotRequired[str | None]  # expected answer/key points
+    question_style: NotRequired[str]  # mixed | technical | behavioral
 
     # Resume understanding
     resume_structured: dict  # parsed resume data
@@ -90,6 +95,10 @@ class InterviewState(TypedDict):
 
     # Runtime fields
     answer_quality: float
+    answer_assessment: NotRequired[dict | None]  # correctness + explanation
+    answer_feedback: NotRequired[str | None]  # spoken feedback for the last answer
+    awaiting_answer: NotRequired[bool]  # True when the last action asked a question
+    last_action: NotRequired[str | None]  # action node that produced next_message
     next_message: str | None  # AI's next message to send
     last_response: str | None  # User's last response
     current_code: str | None
@@ -137,6 +146,13 @@ class NextActionDecision(BaseModel):
 class QuestionGeneration(BaseModel):
     """Generated question with metadata."""
     question: str = Field(..., description="The question text")
+    reference_answer: str = Field(
+        default="",
+        description=(
+            "Concise correct answer or key points used to check the candidate's answer. "
+            "Leave empty for open-ended/behavioral questions."
+        ),
+    )
     resume_anchor: Optional[str] = Field(
         None, description="Which resume anchor this relates to")
     aspect: str = Field(...,

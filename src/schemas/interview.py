@@ -1,8 +1,11 @@
 """Interview-related Pydantic schemas."""
 
-from typing import Optional
+from typing import Literal, Optional
 from datetime import datetime
 from pydantic import BaseModel, Field
+
+QuestionStyle = Literal["mixed", "technical", "behavioral"]
+InterviewDuration = Literal[10, 20, 45]
 
 
 class InterviewCreate(BaseModel):
@@ -13,6 +16,14 @@ class InterviewCreate(BaseModel):
     title: str = Field(..., description="Interview title")
     job_description: Optional[str] = Field(
         None, description="Job description/requirements for the position"
+    )
+    question_style: QuestionStyle = Field(
+        default="mixed",
+        description="Question style: mixed (technical + behavioral), technical, or behavioral",
+    )
+    duration_minutes: InterviewDuration = Field(
+        default=45,
+        description="Interview duration in minutes: 10, 20, or 45",
     )
 
 
@@ -27,7 +38,11 @@ class InterviewResponse(BaseModel):
     conversation_history: Optional[list[dict]] = None
     resume_context: Optional[dict] = None
     job_description: Optional[str] = None
+    question_style: QuestionStyle = "mixed"
+    duration_minutes: int = 45
     feedback: Optional[dict] = None
+    report_status: str = "not_generated"
+    report_generated_at: Optional[str] = None
     turn_count: int
     current_message: Optional[str] = Field(
         None, description="Current AI message to display")

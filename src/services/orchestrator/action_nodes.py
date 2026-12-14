@@ -63,7 +63,6 @@ class ActionNodeMixin:
                         "next_message": msg.get("content"),
                     }
 
-        resume_context = build_resume_context(state)
         job_context = build_job_context(state)
         candidate_name = state.get("candidate_name")
 
@@ -97,42 +96,32 @@ class ActionNodeMixin:
             company_name = "our company"
             interviewer_role = "Engineering Manager"
 
-        name_context = ""
-        if candidate_name:
-            first_name = candidate_name.split()[0] if candidate_name else None
-            if first_name:
-                name_context = f"\nCandidate's name: {first_name}\nYou can refer to them by their first name ({first_name}) to make it more personal and friendly."
+        first_name = candidate_name.split()[0] if candidate_name else None
 
-        prompt = f"""Generate a personalized greeting for the interview. You are {interviewer_name}, a {interviewer_role} at {company_name}.
-        {name_context}
-        Resume Context:
-        {resume_context}
-
-        Your greeting will be spoken aloud. 
-        - Introduce yourself: "Hi, I'm {interviewer_name}. I'm a {interviewer_role} at {company_name}."
-        - Welcome them warmly and personally
-        - Reference something brief from their resume if relevant
-        - Mention they have access to a code sandbox if they want to use it
-        - Keep it conversational and natural, not formal."""
-
-        try:
-            greeting = await self.llm_helper.call_llm_creative(
-                system_prompt=COMMON_SYSTEM_PROMPT +
-                f" You are {interviewer_name}, a {interviewer_role} at {company_name}. Welcome the candidate genuinely and personally. Be warm and conversational.",
-                user_prompt=prompt,
+        # Keep the introduction deliberately short and predictable. The old
+        # generated greeting often rambled about the interviewer/company, so we
+        # use a fixed three-sentence intro instead.
+        if company_name and company_name != "our company":
+            self_intro = (
+                f"Hi, I'm {interviewer_name}, a {interviewer_role} at {company_name}."
             )
-            return {
-                "last_node": "greeting",
-                "phase": "intro",
-                "next_message": greeting,
-            }
-        except Exception:
-            default_greeting = "Hello! Welcome to your interview. I'm looking forward to learning more about your background."
-            return {
-                "last_node": "greeting",
-                "phase": "intro",
-                "next_message": default_greeting,
-            }
+        else:
+            self_intro = f"Hi, I'm {interviewer_name}, the {interviewer_role}."
+
+        welcome = (
+            f"Thanks for joining me today, {first_name}."
+            if first_name else
+            "Thanks for joining me today."
+        )
+        opener = "To get started, tell me a little about yourself."
+        greeting = f"{self_intro} {welcome} {opener}"
+
+        return {
+            "last_node": "greeting",
+            "phase": "intro",
+            "awaiting_answer": False,
+            "next_message": greeting,
+        }
 
     async def question_node(self, state: InterviewState) -> InterviewState:
         """Generate adaptive question based on resume exploration.
@@ -170,6 +159,49 @@ class ActionNodeMixin:
         if topics_covered:
             topics_info = f"\nTopics Already Covered: {', '.join(topics_covered)}\nTry to explore new topics or go deeper into existing ones."
 
+        question_style = state.get("question_style") or "mixed"
+        if question_style == "technical":
+            style_instruction = (
+                "Question style is TECHNICAL. Ask a technical knowledge or concept question "
+                "with a clear correct answer. Fill reference_answer with a concise expected "
+                "answer or the key points that must be mentioned."
+            )
+        elif question_style == "behavioral":
+            style_instruction = (
+                "Question style is BEHAVIORAL. Ask an open-ended experience or behavioral "
+                "question about their background, projects, or teamwork. Leave reference_answer "
+                "empty because there is no single correct answer."
+            )
+        else:
+            style_instruction = (
+                "Question style is MIXED. Mix technical knowledge questions and behavioral "
+                "questions. For technical questions, fill reference_answer with a concise "
+                "expected answer. For behavioral questions, leave reference_answer empty."
+            )
+
+        duration_minutes = int(state.get("duration_minutes") or 45)
+        remaining_minutes = max(
+            0.0,
+            float(state.get("remaining_minutes", duration_minutes)),
+        )
+        pacing_instruction = f"""Interview time budget:
+        - Total duration: {duration_minutes} minutes; estimated time remaining: {remaining_minutes:.1f} minutes.
+        - Keep the interview proportionate: about 10% introduction, 20% experience, 50% technical/problem-solving, and the final 20% for wrap-up.
+        - For short sessions, prioritize a small number of high-value questions and one focused exercise when relevant.
+        - When 20% or less of the total time remains, avoid introducing new topics or lengthy exercises."""
+
+        assessment = state.get("answer_assessment") or {}
+        feedback = (state.get("answer_feedback") or "").strip()
+        feedback_note = ""
+        if assessment or feedback:
+            feedback_note = f"""
+        Answer Assessment (feedback was already spoken):
+        - Status: {assessment.get('status', 'unknown')}
+        - Feedback already given: {feedback or 'None'}
+        Do not repeat or rephrase this feedback, and do not praise or evaluate the answer again.
+        Start the next question directly.
+        """
+
         prompt = f"""You are conducting an interview. Generate the next question based on the full context below.
         {name_note}
         {job_context}Resume Context:
@@ -179,14 +211,21 @@ class ActionNodeMixin:
         Full Conversation History:
         {conversation_context}
 
+        Latest Candidate Answer:
+        {(state.get("last_response") or last_user_response) if (state.get("last_response") or last_user_response) else "No answer yet"}
+        {feedback_note}
         Questions Already Asked:
         {chr(10).join(f"- {q}" for q in questions_asked) if questions_asked else "None yet"}
+
+        {pacing_instruction}
+
+        {style_instruction}
 
         Your response will be spoken aloud. 
         - Generate a natural, authentic question that flows from the conversation
         - Be genuine and conversational
-        - Acknowledge what they've shared when it makes sense, but don't force it
-        - Ask about something relevant to their background or what they've mentioned
+        - Do not acknowledge, praise, or summarize the previous answer; feedback has already been given
+        - Ask about something relevant to their background, the job, or what they've mentioned
         - Avoid repeating questions you've already asked
         - Keep it natural, not formal or robotic"""
 
@@ -201,11 +240,13 @@ class ActionNodeMixin:
             question_text = response.question.strip()
             resume_anchor = response.resume_anchor
             aspect = response.aspect
+            reference_answer = (response.reference_answer or "").strip()
 
             if self._is_duplicate_question(question_text, state):
                 question_text = "Can you tell me more about a challenging project you've worked on?"
                 resume_anchor = None
                 aspect = "challenges"
+                reference_answer = ""
 
             question_record: QuestionRecord = {
                 "id": str(uuid.uuid4()),
@@ -214,6 +255,7 @@ class ActionNodeMixin:
                 "resume_anchor": resume_anchor,
                 "aspect": aspect,
                 "asked_at_turn": state["turn_count"],
+                "reference_answer": reference_answer,
             }
 
             existing_questions = state.get("questions_asked", [])
@@ -232,7 +274,10 @@ class ActionNodeMixin:
                 "last_node": "question",
                 "phase": "exploration",
                 "current_question": question_text,
+                "current_question_reference": reference_answer or None,
                 "next_message": question_text,
+                "last_action": "question",
+                "awaiting_answer": True,
             }
             if not question_already_asked:
                 updates["questions_asked"] = [question_record]
@@ -251,7 +296,10 @@ class ActionNodeMixin:
                 "last_node": "question",
                 "phase": "exploration",
                 "current_question": fallback,
+                "current_question_reference": None,
                 "next_message": fallback,
+                "last_action": "question",
+                "awaiting_answer": True,
             }
 
     async def followup_node(self, state: InterviewState) -> InterviewState:
@@ -267,6 +315,12 @@ class ActionNodeMixin:
             active_request and
             active_request.get("type") == "clarify"
         )
+        # A clarification is a rephrase of the same question, so keep its
+        # reference answer. A real follow-up is a new question, so clear it.
+        next_reference = (
+            state.get("current_question_reference")
+            if needs_clarification else None
+        )
 
         if needs_clarification:
             prompt = f"""The user asked for clarification on this question: "{last_question}"
@@ -276,6 +330,12 @@ class ActionNodeMixin:
         - Be natural and conversational
         - Break it down if needed"""
         else:
+            feedback = (state.get("answer_feedback") or "").strip()
+            feedback_note = (
+                f"\n        Feedback already given to the candidate: {feedback}\n"
+                "        Do not repeat or rephrase this feedback. Ask the follow-up directly."
+                if feedback else ""
+            )
             prompt = f"""Generate a follow-up question based on the conversation context.
 
         Previous Question: {last_question}
@@ -283,11 +343,12 @@ class ActionNodeMixin:
 
         Full Conversation History:
         {build_conversation_context(state, self.interview_logger)}
+        {feedback_note}
 
         Your response will be spoken aloud. 
         - Generate a natural follow-up that builds on what they just shared
         - Be authentic and genuine. Ask what you're genuinely curious about
-        - Respond naturally to what they've said
+        - Do not acknowledge, praise, or evaluate the answer again
         - Keep it conversational, not formal"""
 
         try:
@@ -313,7 +374,10 @@ class ActionNodeMixin:
             updates = {
                 "last_node": "followup",
                 "current_question": followup,
+                "current_question_reference": next_reference,
                 "next_message": followup,
+                "last_action": "followup",
+                "awaiting_answer": True,
             }
             if not question_already_asked:
                 updates["questions_asked"] = [question_record]
@@ -324,7 +388,10 @@ class ActionNodeMixin:
             return {
                 "last_node": "followup",
                 "current_question": fallback,
+                "current_question_reference": next_reference,
                 "next_message": fallback,
+                "last_action": "followup",
+                "awaiting_answer": True,
             }
 
     async def evaluation_node(self, state: InterviewState) -> InterviewState:
@@ -357,10 +424,11 @@ class ActionNodeMixin:
                 "last_node": "evaluation",
                 "phase": "closing",
                 "feedback": {
-                    "summary": "Interview completed successfully.",
+                    "summary": "Interview completed. Detailed feedback could not be generated.",
                     "topics_covered": topics_covered,
                     "turn_count": state.get("turn_count", 0),
-                    "overall_score": 0.5,
+                    "overall_score": None,
+                    "feedback_unavailable": True,
                 },
             }
 

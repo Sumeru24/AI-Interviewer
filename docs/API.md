@@ -2,17 +2,142 @@
 
 Base URL: `https://api.your-domain.com/api/v1`
 
-Authentication: Bearer token in `Authorization` header
+Authentication: HttpOnly session cookies for the web app, or a Bearer token for
+legacy/API clients.
 
 ## Endpoints Overview
 
 | Category       | Endpoints                       | Description                    |
 | -------------- | ------------------------------- | ------------------------------ |
-| **Auth**       | `/auth/register`, `/auth/login` | User authentication            |
+| **Auth**       | `/auth/*`                       | Cookie sessions and Google OAuth |
 | **Interviews** | `/interviews/*`                 | Interview lifecycle management |
 | **Sandbox**    | `/sandbox/*`                    | Code execution and submission  |
 | **Voice**      | `/voice/*`                      | LiveKit tokens, TTS, STT       |
 | **Resumes**    | `/resumes/*`                    | Resume upload and analysis     |
+
+## Authentication
+
+The web frontend authenticates with HttpOnly cookies. The API also accepts a
+legacy Bearer JWT in the `Authorization` header; `/auth/login` still returns one
+for backwards compatibility. New access tokens are bound to a server-side
+session, so logout revokes them immediately.
+
+| Cookie | Lifetime | Path | Notes |
+| --- | --- | --- | --- |
+| `interviewai_access_token` | 30 minutes | `/api/v1` | Signed JWT with session ID |
+| `interviewai_refresh_token` | 7 days | `/api/v1/auth` | Opaque; only its SHA-256 hash is stored |
+| `interviewai_oauth_state` | 10 minutes | `/api/v1/auth/google` | Transient Google CSRF binding |
+
+All cookies are `HttpOnly`. The access and refresh cookies use the configured
+`SameSite` policy and are `Secure` in production. Browser requests that use
+cookies and change state must send an `Origin` or `Referer` matching the
+frontend/CORS allowlist.
+
+### Register
+
+```http
+POST /auth/register
+Content-Type: application/json
+
+{
+  "email": "user@example.com",
+  "password": "at-least-8-characters",
+  "full_name": "Example User"
+}
+```
+
+**Response:** `201` with the user profile. Auth cookies are set; no token is
+returned in the body.
+
+### Login
+
+```http
+POST /auth/login
+Content-Type: application/json
+
+{
+  "email": "user@example.com",
+  "password": "at-least-8-characters"
+}
+```
+
+**Response:**
+
+```json
+{
+  "access_token": "eyJhbGciOiJIUzI1NiIs...",
+  "token_type": "bearer",
+  "user": {
+    "id": 1,
+    "email": "user@example.com",
+    "full_name": "Example User",
+    "avatar_url": null,
+    "auth_provider": "local",
+    "is_active": true,
+    "is_verified": false,
+    "created_at": "2026-12-13T10:00:00+00:00",
+    "last_login_at": "2026-12-13T10:00:00+00:00"
+  }
+}
+```
+
+Auth cookies are set. Web clients should ignore `access_token` and rely on the
+cookies.
+
+### Current user
+
+```http
+GET /auth/me
+```
+
+Returns the authenticated user profile. Accepts the access cookie or a Bearer
+token.
+
+### Refresh
+
+```http
+POST /auth/refresh
+```
+
+Rotates the refresh token, sets new access and refresh cookies, and returns the
+user profile. The previous refresh token stops working. A missing, expired, or
+revoked refresh token returns `401`.
+
+### Logout
+
+```http
+POST /auth/logout
+```
+
+Revokes the current server-side session, clears the auth cookies, and returns
+`204`.
+
+### Google sign-in
+
+```http
+GET /auth/google/login?next=/dashboard
+```
+
+Returns `303` to Google with `state`, `nonce`, and a PKCE `S256` challenge, and
+sets the transient state cookie. `next` must be a same-origin relative path;
+anything else falls back to `/dashboard`.
+
+```http
+GET /auth/google/callback?code=...&state=...
+```
+
+Verifies the state cookie and single-use Redis entry, exchanges the authorization
+code, verifies the Google ID token, creates or links the user, sets auth cookies,
+and redirects to:
+
+```text
+{FRONTEND_URL}/auth/callback?next=/dashboard
+```
+
+Failures redirect to `{FRONTEND_URL}/login?error=<code>`. See
+[Google Sign-In](../docs/GOOGLE_AUTH.md) for the full setup, security model, and
+error-code table.
+
 
 ## Interviews
 
@@ -26,9 +151,13 @@ Authorization: Bearer <token>
 {
   "title": "Senior Python Engineer Interview",
   "resume_id": 123,
-  "job_description": "Looking for senior Python engineer..."
+  "job_description": "Looking for senior Python engineer...",
+  "duration_minutes": 20
 }
 ```
+
+`duration_minutes` accepts `10`, `20`, or `45` and defaults to `45`. The selected
+duration is stored with the interview and controls its phase plan and time limit.
 
 **Response:**
 
@@ -37,6 +166,7 @@ Authorization: Bearer <token>
   "id": 456,
   "title": "Senior Python Engineer Interview",
   "status": "pending",
+  "duration_minutes": 20,
   "created_at": "2024-01-15T10:00:00Z"
 }
 ```
@@ -238,9 +368,12 @@ All errors follow this format:
 | ---- | --------------------- |
 | 200  | Success               |
 | 201  | Created               |
+| 204  | No Content            |
 | 400  | Bad Request           |
 | 401  | Unauthorized          |
+| 403  | Forbidden / cross-site request rejected |
 | 404  | Not Found             |
+| 422  | Validation Error      |
 | 500  | Internal Server Error |
 
 ## Rate Limits

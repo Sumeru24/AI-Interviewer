@@ -29,7 +29,28 @@ class Interview(Base):
     )
     resume_context: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     job_description: Mapped[str | None] = mapped_column(Text, nullable=True)
+    question_style: Mapped[str] = mapped_column(
+        String(20), default="mixed", server_default="mixed", nullable=False
+    )  # mixed | technical | behavioral
+    duration_minutes: Mapped[int] = mapped_column(
+        Integer, default=45, server_default="45", nullable=False
+    )
     feedback: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+
+    # Premium Interview Intelligence Report. The legacy ``feedback`` JSON field
+    # remains in place for analytics/backwards compatibility and receives a
+    # small score mirror once the full report is ready.
+    intelligence_report: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    report_status: Mapped[str] = mapped_column(
+        String(32), default="not_generated", server_default="not_generated", nullable=False
+    )
+    report_started_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    report_generated_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    report_error: Mapped[str | None] = mapped_column(Text, nullable=True)
 
     turn_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
 

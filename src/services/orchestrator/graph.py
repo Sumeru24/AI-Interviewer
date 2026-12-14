@@ -29,6 +29,8 @@ def create_interview_graph(node_handler: NodeHandler) -> Tuple[StateGraph, Memor
           ↓
         detect_intent
           ↓
+        answer_evaluation
+          ↓
         decide_next_action
           ↓ (conditional)
         [action nodes: greeting, question, followup, sandbox_guidance, code_review, evaluation, closing]
@@ -47,6 +49,8 @@ def create_interview_graph(node_handler: NodeHandler) -> Tuple[StateGraph, Memor
 
     graph.add_node("ingest_input", node_handler.ingest_input_node)
     graph.add_node("detect_intent", node_handler.detect_intent_node)
+    graph.add_node("answer_evaluation", node_handler.answer_evaluation_node)
+    graph.add_node("analyze_input", node_handler.analyze_input_node)
     graph.add_node("decide_next_action", node_handler.decide_next_action_node)
     graph.add_node("greeting", node_handler.greeting_node)
     graph.add_node("question", node_handler.question_node)
@@ -59,7 +63,7 @@ def create_interview_graph(node_handler: NodeHandler) -> Tuple[StateGraph, Memor
 
     graph.set_entry_point("ingest_input")
 
-    def route_from_ingest(state: InterviewState) -> Literal["greeting", "code_review", "detect_intent"]:
+    def route_from_ingest(state: InterviewState) -> Literal["greeting", "code_review", "analyze_input"]:
         """Route from ingest_input: greeting on first turn, code_review if code submitted, else detect_intent."""
         # Check if greeting already exists in conversation (prevents duplicates on state restore)
         has_greeting = False
@@ -77,7 +81,7 @@ def create_interview_graph(node_handler: NodeHandler) -> Tuple[StateGraph, Memor
         if state.get("current_code"):
             return "code_review"
 
-        return "detect_intent"
+        return "analyze_input"
 
     graph.add_conditional_edges(
         "ingest_input",
@@ -85,11 +89,13 @@ def create_interview_graph(node_handler: NodeHandler) -> Tuple[StateGraph, Memor
         {
             "greeting": "greeting",
             "code_review": "code_review",
-            "detect_intent": "detect_intent",
+            "analyze_input": "analyze_input",
         }
     )
 
-    graph.add_edge("detect_intent", "decide_next_action")
+    # The combined analysis node runs intent detection and answer evaluation
+    # concurrently, avoiding their cumulative latency on voice turns.
+    graph.add_edge("analyze_input", "decide_next_action")
 
     # route_action_node reads state["next_node"] set by decide_next_action_node
     graph.add_conditional_edges(

@@ -13,8 +13,8 @@ interface RoomControlsProps {
 }
 
 export function RoomControls({ room, onMuteChange, onVideoChange }: RoomControlsProps) {
-  const [isMuted, setIsMuted] = useState(false);
-  const [isVideoEnabled, setIsVideoEnabled] = useState(true);
+  const [isMuted, setIsMuted] = useState(true);
+  const [isVideoEnabled, setIsVideoEnabled] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
 
   // Sync state with actual track states
@@ -24,25 +24,33 @@ export function RoomControls({ room, onMuteChange, onVideoChange }: RoomControls
     const updateStates = () => {
       const micTrack = room.localParticipant.getTrackPublication(Track.Source.Microphone);
       const cameraTrack = room.localParticipant.getTrackPublication(Track.Source.Camera);
-      
-      setIsMuted(!micTrack || micTrack.isMuted || !micTrack.isSubscribed);
-      setIsVideoEnabled(!!(cameraTrack && !cameraTrack.isMuted && cameraTrack.isSubscribed));
+
+      const muted = !micTrack || micTrack.isMuted;
+      const videoEnabled = !!cameraTrack && !cameraTrack.isMuted;
+      setIsMuted(muted);
+      setIsVideoEnabled(videoEnabled);
+      onMuteChange?.(muted);
+      onVideoChange?.(videoEnabled);
     };
 
     updateStates();
     
     room.on(RoomEvent.TrackPublished, updateStates);
     room.on(RoomEvent.TrackUnpublished, updateStates);
+    room.on(RoomEvent.LocalTrackPublished, updateStates);
+    room.on(RoomEvent.LocalTrackUnpublished, updateStates);
     room.on(RoomEvent.TrackSubscribed, updateStates);
     room.on(RoomEvent.TrackUnsubscribed, updateStates);
 
     return () => {
       room.off(RoomEvent.TrackPublished, updateStates);
       room.off(RoomEvent.TrackUnpublished, updateStates);
+      room.off(RoomEvent.LocalTrackPublished, updateStates);
+      room.off(RoomEvent.LocalTrackUnpublished, updateStates);
       room.off(RoomEvent.TrackSubscribed, updateStates);
       room.off(RoomEvent.TrackUnsubscribed, updateStates);
     };
-  }, [room]);
+  }, [room, onMuteChange, onVideoChange]);
 
   const toggleMute = async () => {
     console.log('toggleMute called', { room: !!room, roomState: room?.state });
@@ -62,9 +70,7 @@ export function RoomControls({ room, onMuteChange, onVideoChange }: RoomControls
     try {
       const localParticipant = room.localParticipant;
       const micTrack = localParticipant.getTrackPublication(Track.Source.Microphone);
-      const isCurrentlyMuted = !micTrack || micTrack.isMuted || !micTrack.isSubscribed;
-
-      console.log('Mute state:', { micTrack: !!micTrack, isMuted: micTrack?.isMuted, isCurrentlyMuted });
+      const isCurrentlyMuted = !micTrack || micTrack.isMuted;
 
       if (isCurrentlyMuted) {
         await localParticipant.setMicrophoneEnabled(true);
@@ -103,9 +109,7 @@ export function RoomControls({ room, onMuteChange, onVideoChange }: RoomControls
     try {
       const localParticipant = room.localParticipant;
       const cameraTrack = localParticipant.getTrackPublication(Track.Source.Camera);
-      const isCurrentlyEnabled = cameraTrack && !cameraTrack.isMuted && cameraTrack.isSubscribed;
-
-      console.log('Video state:', { cameraTrack: !!cameraTrack, isMuted: cameraTrack?.isMuted, isCurrentlyEnabled });
+      const isCurrentlyEnabled = cameraTrack && !cameraTrack.isMuted;
 
       if (isCurrentlyEnabled) {
         await localParticipant.setCameraEnabled(false);
@@ -126,30 +130,34 @@ export function RoomControls({ room, onMuteChange, onVideoChange }: RoomControls
     }
   };
 
-  const isRoomReady = room && room.state !== 'disconnected';
+  const isRoomReady = room?.state === 'connected';
 
   return (
-    <div className="flex items-center justify-center space-x-4 p-2">
+    <div className="flex items-center justify-center gap-3 p-2">
       <Button
         variant={isMuted ? 'destructive' : 'default'}
         size="sm"
         onClick={toggleMute}
-        className="rounded-full"
+        className="rounded-full px-4"
         disabled={!isRoomReady || isLoading}
         title={!isRoomReady ? 'Waiting for room connection...' : isMuted ? 'Unmute' : 'Mute'}
+        aria-label={isMuted ? 'Unmute microphone' : 'Mute microphone'}
       >
         {isMuted ? <MicOff className="h-4 w-4" /> : <Mic className="h-4 w-4" />}
+        <span className="ml-2 hidden sm:inline">{isMuted ? 'Unmute' : 'Mute'}</span>
       </Button>
 
       <Button
         variant={isVideoEnabled ? 'default' : 'secondary'}
         size="sm"
         onClick={toggleVideo}
-        className="rounded-full"
+        className="rounded-full px-4"
         disabled={!isRoomReady || isLoading}
         title={!isRoomReady ? 'Waiting for room connection...' : isVideoEnabled ? 'Disable camera' : 'Enable camera'}
+        aria-label={isVideoEnabled ? 'Disable camera' : 'Enable camera'}
       >
         {isVideoEnabled ? <Video className="h-4 w-4" /> : <VideoOff className="h-4 w-4" />}
+        <span className="ml-2 hidden sm:inline">{isVideoEnabled ? 'Camera on' : 'Camera off'}</span>
       </Button>
     </div>
   );

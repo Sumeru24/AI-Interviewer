@@ -29,9 +29,32 @@ class AgentResources:
         self.stt: stt.STT | None = None
         self.vad: vad.VAD | None = None
         self.session: "AgentSession | None" = None
+        # Silence handling
+        self.awaiting_answer: bool = False
+        self.silence_task: asyncio.Task | None = None
+        self.silence_in_fallback: bool = False
+        self.agent_state: str | None = None
 
     async def aclose(self):
         """Clean up all resources."""
+        # Stop any pending silence timer
+        silence_task = self.silence_task
+        self.silence_task = None
+        if silence_task and not silence_task.done():
+            silence_task.cancel()
+            await asyncio.gather(silence_task, return_exceptions=True)
+
+        # Close the LiveKit session before the job context tears down the room
+        # transport, otherwise its background writer may try to send on a
+        # closed transport.
+        if self.session:
+            try:
+                await self.session.aclose()
+            except Exception:
+                logger.exception("Failed to close LiveKit session")
+            finally:
+                self.session = None
+
         # Clean up orchestrator state if it exists
         if self.orchestrator_llm and self.orchestrator_llm.orchestrator:
             try:
@@ -76,7 +99,10 @@ async def get_vad() -> vad.VAD | None:
 
             loop = asyncio.get_running_loop()
             # Load in executor to avoid blocking the event loop
-            _vad = await loop.run_in_executor(None, silero.VAD.load)
+            _vad = await loop.run_in_executor(
+                None,
+                lambda: silero.VAD.load(min_silence_duration=0.8),
+            )
             return _vad
         except Exception as e:
             logger.error(f"VAD loading failed: {e}", exc_info=True)
@@ -123,6 +149,12 @@ async def bootstrap_resources(ctx: JobContext, interview_id: int) -> AgentResour
             resources.stt = groq.STT(
                 model=settings.GROQ_STT_MODEL,
                 language="en",
+                prompt=(
+                    "Technical interview vocabulary: machine learning, AI, Python, data "
+                    "preprocessing, feature engineering, GitHub, Redis, CI/CD, model "
+                    "deployment, AUC-ROC, SMOTE, class imbalance, and token limits. "
+                    "Transcribe only what the speaker says; do not fill in missing words."
+                ),
             )
         except Exception as e:
             logger.exception("STT creation failed, will retry later")

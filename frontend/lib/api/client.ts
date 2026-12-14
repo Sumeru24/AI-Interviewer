@@ -1,8 +1,9 @@
 /**
  * HTTP client used by the frontend API modules.
  *
- * The backend runs on port 8003 when started through docker-compose, but the
- * base URL can be overridden with NEXT_PUBLIC_API_URL (see frontend/.env.local).
+ * Authentication uses HttpOnly cookies. Legacy Bearer tokens stored by older
+ * versions of the app are still attached when present so existing sessions keep
+ * working until they expire.
  */
 
 const API_BASE_URL = (
@@ -10,10 +11,28 @@ const API_BASE_URL = (
 ).replace(/\/+$/, '');
 
 const TOKEN_KEY = 'auth_token';
+const SESSION_EXPIRED_EVENT = 'interviewai:session-expired';
 
-function getToken(): string | null {
+const NO_REFRESH_PATHS = new Set([
+  '/api/v1/auth/login',
+  '/api/v1/auth/register',
+  '/api/v1/auth/refresh',
+  '/api/v1/auth/logout',
+  '/api/v1/auth/google/login',
+  '/api/v1/auth/google/callback',
+]);
+
+let refreshPromise: Promise<boolean> | null = null;
+
+function getLegacyToken(): string | null {
   if (typeof window === 'undefined') return null;
   return window.localStorage.getItem(TOKEN_KEY);
+}
+
+function clearLegacyToken(): void {
+  if (typeof window !== 'undefined') {
+    window.localStorage.removeItem(TOKEN_KEY);
+  }
 }
 
 function buildUrl(path: string): string {
@@ -23,7 +42,7 @@ function buildUrl(path: string): string {
 
 function buildHeaders(extra?: HeadersInit): Headers {
   const headers = new Headers(extra);
-  const token = getToken();
+  const token = getLegacyToken();
   if (token) {
     headers.set('Authorization', `Bearer ${token}`);
   }
@@ -41,9 +60,12 @@ async function parseError(response: Response): Promise<Error> {
       message = detail;
     } else if (Array.isArray(detail)) {
       message = detail
-        .map((item: any) => {
-          const location = Array.isArray(item?.loc) ? item.loc.join('.') : '';
-          return location ? `${location}: ${item?.msg ?? 'Invalid value'}` : item?.msg;
+        .map((item: unknown) => {
+          const entry = item as { loc?: unknown; msg?: unknown };
+          const location = Array.isArray(entry.loc) ? entry.loc.join('.') : '';
+          const text =
+            typeof entry.msg === 'string' ? entry.msg : 'Invalid value';
+          return location ? `${location}: ${text}` : text;
         })
         .filter(Boolean)
         .join('; ');
@@ -55,11 +77,38 @@ async function parseError(response: Response): Promise<Error> {
   return new Error(message);
 }
 
+async function refreshSession(): Promise<boolean> {
+  if (!refreshPromise) {
+    refreshPromise = (async () => {
+      try {
+        const response = await fetch(buildUrl('/api/v1/auth/refresh'), {
+          method: 'POST',
+          credentials: 'include',
+          cache: 'no-store',
+        });
+        return response.ok;
+      } catch {
+        return false;
+      }
+    })().finally(() => {
+      refreshPromise = null;
+    });
+  }
+
+  return refreshPromise;
+}
+
+interface RequestOptions {
+  retryAuth?: boolean;
+  suppressSessionExpired?: boolean;
+}
+
 async function request<T>(
   method: string,
   path: string,
   body?: unknown,
-  extraHeaders?: HeadersInit
+  extraHeaders?: HeadersInit,
+  options?: RequestOptions
 ): Promise<T> {
   const headers = buildHeaders(extraHeaders);
 
@@ -71,16 +120,38 @@ async function request<T>(
     payload = JSON.stringify(body);
   }
 
-  const response = await fetch(buildUrl(path), {
-    method,
-    headers,
-    body: payload,
-    cache: 'no-store',
-  });
+  const performFetch = () =>
+    fetch(buildUrl(path), {
+      method,
+      headers,
+      body: payload,
+      credentials: 'include',
+      cache: 'no-store',
+    });
+
+  let response = await performFetch();
+
+  const mayRefresh =
+    options?.retryAuth !== false && !NO_REFRESH_PATHS.has(path);
+
+  if (response.status === 401 && mayRefresh) {
+    const refreshed = await refreshSession();
+    if (refreshed) {
+      response = await performFetch();
+    }
+  }
 
   if (!response.ok) {
-    if (response.status === 401 && typeof window !== 'undefined') {
-      window.localStorage.removeItem(TOKEN_KEY);
+    if (response.status === 401) {
+      clearLegacyToken();
+      if (
+        typeof window !== 'undefined' &&
+        !options?.suppressSessionExpired &&
+        path !== '/api/v1/auth/me' &&
+        !NO_REFRESH_PATHS.has(path)
+      ) {
+        window.dispatchEvent(new Event(SESSION_EXPIRED_EVENT));
+      }
     }
     throw await parseError(response);
   }
@@ -100,24 +171,24 @@ async function request<T>(
 }
 
 export const apiClient = {
-  get<T>(path: string): Promise<T> {
-    return request<T>('GET', path);
+  get<T>(path: string, options?: RequestOptions): Promise<T> {
+    return request<T>('GET', path, undefined, undefined, options);
   },
 
-  post<T>(path: string, body?: unknown): Promise<T> {
-    return request<T>('POST', path, body);
+  post<T>(path: string, body?: unknown, options?: RequestOptions): Promise<T> {
+    return request<T>('POST', path, body, undefined, options);
   },
 
-  put<T>(path: string, body?: unknown): Promise<T> {
-    return request<T>('PUT', path, body);
+  put<T>(path: string, body?: unknown, options?: RequestOptions): Promise<T> {
+    return request<T>('PUT', path, body, undefined, options);
   },
 
-  patch<T>(path: string, body?: unknown): Promise<T> {
-    return request<T>('PATCH', path, body);
+  patch<T>(path: string, body?: unknown, options?: RequestOptions): Promise<T> {
+    return request<T>('PATCH', path, body, undefined, options);
   },
 
-  delete<T = void>(path: string): Promise<T> {
-    return request<T>('DELETE', path);
+  delete<T = void>(path: string, options?: RequestOptions): Promise<T> {
+    return request<T>('DELETE', path, undefined, undefined, options);
   },
 
   /**
@@ -132,8 +203,9 @@ export const apiClient = {
     return new Promise<T>((resolve, reject) => {
       const xhr = new XMLHttpRequest();
       xhr.open('POST', buildUrl(path));
+      xhr.withCredentials = true;
 
-      const token = getToken();
+      const token = getLegacyToken();
       if (token) {
         xhr.setRequestHeader('Authorization', `Bearer ${token}`);
       }
@@ -159,7 +231,8 @@ export const apiClient = {
         }
 
         if (xhr.status === 401 && typeof window !== 'undefined') {
-          window.localStorage.removeItem(TOKEN_KEY);
+          clearLegacyToken();
+          window.dispatchEvent(new Event(SESSION_EXPIRED_EVENT));
         }
 
         let message = xhr.statusText || `Upload failed with status ${xhr.status}`;
@@ -181,4 +254,4 @@ export const apiClient = {
   },
 };
 
-export { API_BASE_URL, TOKEN_KEY };
+export { API_BASE_URL, TOKEN_KEY, SESSION_EXPIRED_EVENT };
